@@ -206,6 +206,12 @@ sudo make package
 
 The package will be available in the build directory.
 
+### Test packages from GitHub Actions
+
+Download the Raspberry Pi 4, Raspberry Pi 5, Mandeye Pro (CM4), or CM5 Direct `.deb` from the PR comment or the **Test packages (Bookworm ARM64)** run summary.
+Select Mandeye Pro (CM4) for a Compute Module 4 with the custom Mandeye carrier board.
+On 64-bit Raspberry Pi OS Bookworm, install it with `sudo apt install ./<package>.deb`.
+
 # Choosing Lidar SDK
 The software supports different SDKs for the Lidar:
 

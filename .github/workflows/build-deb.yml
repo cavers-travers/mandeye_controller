@@ -1,0 +1,112 @@
+name: Test packages (Bookworm ARM64)
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: .deb (${{ matrix.hardware }})
+    if: github.event.action != 'edited' || github.event.changes.base != null
+    concurrency:
+      group: test-deb-${{ github.event.pull_request.number || github.ref }}-${{ matrix.hardware }}
+      cancel-in-progress: true
+    runs-on: ubuntu-24.04-arm
+    container: debian:bookworm
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        hardware: [standard-rpi4, standard-rpi5, pro-cm4-bookworm, direct-cm5]
+    env:
+      MANDEYE_HARDWARE: ${{ matrix.hardware }}
+
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update -o APT::Update::Error-Mode=any -qq
+          apt-get install -y --no-install-recommends ca-certificates curl
+
+          keyring=/usr/share/keyrings/mandeye-raspberrypi.asc
+          curl --fail --silent --show-error --location --retry 3 \
+            https://archive.raspberrypi.com/debian/raspberrypi.gpg.key --output "$keyring"
+          fingerprint=CF8A1AF502A2AA2D763BAE7E82B129927FA3303E
+          printf '%s\n' "deb [signed-by=$keyring,$fingerprint] https://archive.raspberrypi.com/debian/ bookworm main" \
+            > /etc/apt/sources.list.d/raspberrypi.list
+
+          # Use Raspberry Pi OS packages for the camera stack on Debian Bookworm.
+          cat > /etc/apt/preferences.d/raspberrypi-camera <<'PREFERENCES'
+          Package: libcamera* libpisp*
+          Pin: origin archive.raspberrypi.com
+          Pin-Priority: 900
+
+          Package: *
+          Pin: origin archive.raspberrypi.com
+          Pin-Priority: -1
+          PREFERENCES
+
+          apt-get update -o APT::Update::Error-Mode=any -qq
+          apt-get install -y --no-install-recommends \
+            build-essential cmake file git pkg-config \
+            libserial-dev libgpiod-dev libzmq3-dev libboost-all-dev \
+            libpistache-dev rapidjson-dev nlohmann-json3-dev cppzmq-dev \
+            libcamera-dev libopencv-dev pps-tools
+          dpkg-query -W libcamera-dev
+
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Build and verify package
+        id: package
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          build_dir="build-$MANDEYE_HARDWARE"
+          package_name="mandeye-$MANDEYE_HARDWARE-bookworm-arm64-$(git rev-parse HEAD)"
+          cmake -S . -B "$build_dir" -DCMAKE_BUILD_TYPE=Release \
+            -DMANDEYE_HARDWARE_HEADER="mandeye-$MANDEYE_HARDWARE.h" \
+            -DMANDEYE_USE_LIBCAMERA=ON
+          cmake --build "$build_dir" --parallel "$(nproc)"
+          cpack --config "$build_dir/CPackConfig.cmake" -G DEB -B "$build_dir/deb" \
+            -D "CPACK_PACKAGE_FILE_NAME=$package_name" \
+            -D CPACK_DEBIAN_PACKAGE_SHLIBDEPS=ON -D CPACK_DEBIAN_PACKAGE_DEPENDS=systemd \
+            -D CPACK_DEBIAN_PACKAGE_RECOMMENDS=linuxptp
+
+          package="$build_dir/deb/$package_name.deb"
+          test "$(dpkg-deb -f "$package" Architecture)" = arm64
+          test "$(dpkg-deb -f "$package" Recommends)" = linuxptp
+          dpkg-deb -c "$package" > "$build_dir/deb/contents.txt"
+          grep -q ' ./opt/mandeye/control_program$' "$build_dir/deb/contents.txt"
+          grep -q ' ./opt/mandeye/extras/mandeye_libcamera$' "$build_dir/deb/contents.txt"
+          dpkg-deb -f "$package" Package Version Architecture Depends Recommends
+          printf 'path=%s\n' "$package" >> "$GITHUB_OUTPUT"
+
+      - name: Upload package
+        id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.package.outputs.path }}
+          archive: false
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Link package in the run summary
+        env:
+          PACKAGE_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: printf '[Download %s package](%s)\n' "$MANDEYE_HARDWARE" "$PACKAGE_URL" >> "$GITHUB_STEP_SUMMARY"
+
+  comment:
+    name: Comment with package links
+    needs: build
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == github.event.repository.id
+    permissions:
+      actions: read
+      pull-requests: write
+    uses: ./.github/workflows/comment-deb.yml
