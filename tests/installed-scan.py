@@ -93,7 +93,7 @@ def finish_scan(controller, repo, config):
     assert status["lidar_sdk"] == "BUTTER_LIDAR"
     git_sha = os.environ.get("GITHUB_SHA")
     if git_sha:
-        assert len(status["hash"]) >= 7 and git_sha.startswith(status["hash"]), status["hash"]
+        assert git_sha == status["hash"], status["hash"]
     final_file = Path(status["lastLazStatus"]["filename"])
     assert final_file.parent.parent == repo and final_file.parent.match("continousScanning_[0-9][0-9][0-9][0-9]")
     assert final_file == max(final_file.parent.glob("lidar*.laz"))
@@ -147,6 +147,40 @@ def scan(repo, config, usb):
             raise
 
 
+def check_default_sdk(directory):
+    repo = directory / "default-sdk"
+    repo.mkdir()
+    # With no USB JSON and no environment selection, load the packaged Livox
+    # driver on loopback. No scanner is attached to this disposable machine.
+    env = dict(os.environ, MANDEYE_REPO=str(repo), MANDEYE_GPIO_SIM="1",
+               MANDEYE_DISABLE_BUZZER="1", MANDEYE_LIVOX_LISTEN_IP="127.0.0.1")
+    env.pop("MANDEYE_LIDAR_SDK", None)
+    proc = subprocess.Popen([PROGRAM], cwd=directory, env=env, stdout=subprocess.DEVNULL)
+    try:
+        status = wait_for_state(proc, "WAIT_FOR_RESOURCES")
+        assert status["lidar_sdk"] == "LIVOX_SDK2" and "init_success" in status["lidar"]
+        print("Loaded the packaged Livox driver with no USB or environment SDK selection.", flush=True)
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+
+
+def check_usb_restart(directory):
+    cm5 = json.loads((EXAMPLES / "cm5-direct.json").read_text())
+    assert all(cm5["operation"][name] for name in
+               ("benchmark_usb", "wait_for_lidar_sync", "autostart_recording",
+                "beep_on_laz", "restart_on_usb_error"))
+    DEVICE.write_text(json.dumps(cm5))
+    env = dict(os.environ, MANDEYE_REPO=str(directory / "missing-drive"),
+               MANDEYE_LIDAR_SDK="BUTTER_LIDAR", MANDEYE_GPIO_SIM="1", MANDEYE_DISABLE_BUZZER="1")
+    result = subprocess.run([PROGRAM], stdin=subprocess.DEVNULL, env=env,
+                            capture_output=True, text=True, timeout=25)
+    assert result.returncode == 1, (result.returncode, result.stderr)
+    assert "USB_IO_ERROR on three observations" in result.stderr, result.stderr
+    assert result.stdout.count("app_state == States::USB_IO_ERROR") == 2, result.stdout
+    print("CM5 Direct exited on its third USB error observation.", flush=True)
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
@@ -157,5 +191,7 @@ if __name__ == "__main__":
         try:
             scan(directory / "usb-sdk", cave, usb=True)
             scan(directory / "environment-sdk", cave, usb=False)
+            check_default_sdk(directory)
+            check_usb_restart(directory)
         finally:
             DEVICE.unlink()

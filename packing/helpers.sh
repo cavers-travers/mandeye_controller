@@ -1,5 +1,7 @@
 #!/bin/sh
-# Helpers for Mandeye systemctl services and GPIO
+# Helpers for Mandeye systemd services. An existing login can source this file
+# again after upgrading from the package that defined these aliases.
+unalias mandeye_start mandeye_stop mandeye_status mandeye_log GPIO_BUZZER_ON GPIO_BUZZER_OFF 2>/dev/null || true
 mandeye_controller_unit() {
     if [ -r /etc/mandeye/controller-unit ]; then
         cat /etc/mandeye/controller-unit

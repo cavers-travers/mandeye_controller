@@ -4,5 +4,6 @@ selection=/etc/mandeye/controller-unit
 [ -e "$selection" ] || exit 0
 selected=$(cat "$selection") || exit 1
 [ "$selected" = mandeye_controller.service ] && exit 0
+[ "$1" = "$selected" ] && exit 0
 canonical=$(systemctl show --property=Id --value "$selected") || exit 1
 [ "$1" = "$canonical" ]

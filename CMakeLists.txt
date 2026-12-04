@@ -227,7 +227,7 @@ string(SUBSTRING "${GIT_HASH}" 0 12 PACKAGE_HASH)
 set(CPACK_PACKAGE_VERSION "${MANDEYE_VERSION}+git${COMMIT_TIME}.${PACKAGE_HASH}")
 set(CPACK_PACKAGE_CONTACT "Michał Pełka <michalpelka@gmail.com>")
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
-set(CPACK_DEBIAN_PACKAGE_DEPENDS "systemd, python3, util-linux")
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "systemd, dbus | dbus-system-bus, python3, util-linux")
 set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "linuxptp")
 set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA
         "${CMAKE_CURRENT_SOURCE_DIR}/packing/postinst/preinst"

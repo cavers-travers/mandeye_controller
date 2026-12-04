@@ -100,7 +100,43 @@ PY
     assert_state "$fake" User root
     assert_state "$slave" ActiveState inactive
     assert_state "$slave" UnitFileState disabled
-    echo "PASS: clean install and activation by mandeye, permissions and mount checks"
+    # Preserve a custom recording directory across a later activation without arguments.
+    # Check the value in the running process, including systemd quoting and percent escapes.
+    custom_repo='/media/usb/field "drive" 100%/'
+    install -d -o mandeye -g mandeye "$custom_repo"
+    systemctl stop "$vendor"
+    "${activate[@]}" --repo "$custom_repo"
+    systemctl stop "$vendor"
+    "${activate[@]}"
+    pid=$(systemctl show --property=MainPID --value "$vendor")
+    tr '\0' '\n' < "/proc/$pid/environ" > /tmp/mandeye-running-env
+    grep -Fx "MANDEYE_REPO=$custom_repo" /tmp/mandeye-running-env
+
+    # EnvironmentFile overrides Environment assignments. Check the directory that
+    # the service really receives before allowing it to start.
+    env_repo='/media/usb/from environment/'
+    install -d -o mandeye -g mandeye "$env_repo"
+    printf "MANDEYE_REPO='%s'\n" "$env_repo" > /etc/mandeye/recording.env
+    printf '[Service]\nEnvironmentFile=/etc/mandeye/recording.env\n' > "/etc/systemd/system/$vendor.d/owner.conf"
+    systemctl daemon-reload
+    systemctl stop "$vendor"
+    assert_refusal 'but the checked mount is' "${activate[@]}" --repo "$custom_repo"
+    assert_state "$vendor" ActiveState inactive
+    "${activate[@]}"
+    pid=$(systemctl show --property=MainPID --value "$vendor")
+    tr '\0' '\n' < "/proc/$pid/environ" > /tmp/mandeye-running-env
+    grep -Fx "MANDEYE_REPO=$env_repo" /tmp/mandeye-running-env
+
+    # A session with the previous helper aliases can reload the installed file.
+    bash -O expand_aliases -ec '
+        alias mandeye_start=false mandeye_stop=false mandeye_status=false mandeye_log=false
+        alias GPIO_BUZZER_ON=false GPIO_BUZZER_OFF=false
+        source /opt/mandeye/helpers.sh
+        test "$(type -t mandeye_start)" = function
+        ! alias GPIO_BUZZER_ON
+        ! alias GPIO_BUZZER_OFF
+    '
+    echo "PASS: clean install and activation by mandeye, permissions, mount and retry checks"
     exit 0
 fi
 

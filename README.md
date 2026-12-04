@@ -63,7 +63,7 @@ printf '%s  %s\n' "$sha256" "$package" | sha256sum --check
    sudo mandeye-activate
    ```
 
-   If the scanner uses a different recording mount, pass its absolute path with `sudo mandeye-activate --repo /path/to/recordings`. Check the reported mount source, service account and executable. Activation checks access, starts the controller and enables it at boot. It also starts FakePPS when the configuration defines outputs. Resolve any reported field, device, permission or mount error and repeat the command. GPIO and serial access usually require the `gpio` and `dialout` groups. Continue with [your first scan](#record-and-open-your-first-scan).
+   If the scanner uses a different recording mount, pass its absolute path with `sudo mandeye-activate --repo /path/to/recordings`. Check the reported mount source, service account and executable. Activation checks access, starts the controller and enables it at boot. It also starts FakePPS when the configuration defines outputs. Resolve any reported field, device, permission or mount error and repeat the command. Use `id` and `ls -l` on the reported device to check group access. If the device belongs to `gpio` or `dialout`, an administrator can add the operator to that group with `sudo usermod -aG <group> "$(id -un)"` from the operator's login. Log in again before the wiring demos. Continue with [your first scan](#record-and-open-your-first-scan).
 
 ## Update a working scanner
 
@@ -93,7 +93,7 @@ printf '%s  %s\n' "$sha256" "$package" | sha256sum --check
    sudo systemctl stop "$unit"
    systemctl is-active "$unit"            # expect inactive
    sudo apt install "./$package"
-   mandeye-activate --status
+   /usr/sbin/mandeye-activate --status
    ```
 
    The package refuses an upgrade while the selected controller is active. Continue only after a safe stop. On a first migration, copy an example as in step 4 above and map **every** pin, pull, UART, PPS pair and operating setting from the scanner's previous header. Later package upgrades retain the local JSON. Inspect existing SlavePPS overrides with `systemctl cat mandeye_slave_pps.service`. [SlavePPS inputs and migration](extras/SlavePPS/README.md)
@@ -113,7 +113,7 @@ printf '%s  %s\n' "$sha256" "$package" | sha256sum --check
 1. Open `http://<Pi-address>:8003/` on the scanner network. Allow for the systemd startup delay and lidar discovery. Inspect `http://<Pi-address>:8003/json/status` or run `curl -fsS localhost:8003/json/status | python3 -m json.tool` on the Pi. Compare `hash` to the **test merge** in the download comment. Check `device_config`, `lidar_sdk`, the Livox serial numbers and data flow. Check synchronization when your scanner uses PPS or PTP.
 2. In `IDLE`, choose **Start Record**, confirm `SCANNING`, and collect at least ten seconds. With `operation.autostart_recording` enabled, the controller starts the first recording itself after it becomes ready. Systemd boot enablement controls the service separately.
 3. Choose **Stop Record**. Wait for the controller to finish writing, the write LED to go out and `IDLE` to persist. The status field `lastLazStatus.filename` identifies the final chunk. Open that **lidarNNNN.laz** from the USB drive in CloudCompare. Check its points, the sample rows below the header in **imuNNNN.csv**, and the matching **statusNNNN.json** in the same **continousScanning_NNNN** directory. A short final chunk is normal. After a successful stop, **Start Record** should work again.
-4. For field acceptance, both operators record package SHA-256, running hash, unit/account, actual mount source and final filenames. Reboot and repeat the scan under the chosen boot policy. On the CaveTronic unit, test each LED, buzzer and button, check both USB benchmark speeds in `fs_benchmark`, and check each lidar by serial number. Test each head separately for data and sync, then both together. Save the two-head status and `lidarNNNN.sn` alongside the LAZ and IMU.
+4. For field acceptance, both operators record package SHA-256, running hash, unit/account, actual mount source and final filenames. Reboot and repeat the scan under the chosen boot policy. On the CaveTronic unit, test each LED, buzzer and button, check both USB benchmark speeds in `fs_benchmark`, and check each lidar by serial number. With one head connected at power-on, match its label to `lidar.multi.LivoxLidarInfo[].sn`, check that the point and IMU counters increase and `lidar.is_synced` becomes true. Record and open a chunk. Repeat for the other head, then run both together and confirm that both serial numbers appear. Save the two-head status and `lidarNNNN.sn` alongside the LAZ and IMU.
 
 ## Local settings and diagnostics
 
@@ -134,7 +134,7 @@ Change the local `operation` settings independently of the wiring. Finish any sc
 ```bash
 systemctl status mandeye_controller.service
 journalctl -u mandeye_controller.service -b
-mandeye-activate --status
+/usr/sbin/mandeye-activate --status
 source /opt/mandeye/helpers.sh
 ```
 

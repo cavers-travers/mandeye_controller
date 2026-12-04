@@ -53,13 +53,22 @@ def check_device(user, path):
             raise ValueError(f"{path}: {user} needs read and write access") from None
 
 
-def recording_directory(unit, override):
-    if override is not None:
-        return override
-    if property_of(unit, "EnvironmentFiles"):
-        raise ValueError("This unit uses EnvironmentFile=. Set MANDEYE_REPO there and pass the same directory with --repo.")
+def recording_directory(unit, user):
     environment = dict(item.split("=", 1) for item in shlex.split(property_of(unit, "Environment")))
-    return environment.get("MANDEYE_REPO", "/media/usb")
+    repo = environment.get("MANDEYE_REPO", "/media/usb")
+    files = property_of(unit, "EnvironmentFiles").splitlines()
+    if files:
+        # Have systemd itself interpret EnvironmentFile syntax and precedence.
+        # Run the probe as the owner because these files may also set LD_PRELOAD.
+        probe = ["systemd-run", "--quiet", "--pipe", "--wait", "--collect", "--uid=" + user,
+                 "--setenv=MANDEYE_REPO=" + repo]
+        for entry in files:
+            path, optional = entry.rsplit(" (ignore_errors=", 1)
+            prefix = "-" if optional == "yes)" else ""
+            probe.append("--property=EnvironmentFile=" + prefix + path)
+        repo = subprocess.check_output([*probe, "/usr/bin/printenv", "MANDEYE_REPO"], text=True).rstrip("\n")
+    unset = shlex.split(property_of(unit, "UnsetEnvironment"))
+    return "/media/usb" if "MANDEYE_REPO" in unset or "MANDEYE_REPO=" + repo in unset else repo
 
 
 def check_storage(user, directory):
@@ -81,14 +90,14 @@ def check_storage(user, directory):
         raise ValueError(f"{repo}: the service account {user} could not create a recording file") from None
 
 
-def write_account(unit, user, repo_override):
+def write_account(unit, user, repo):
     directory = Path("/etc/systemd/system") / (unit + ".d")
     directory.mkdir(exist_ok=True)
     content = f"[Service]\nUser={user}\n"
-    if unit == VENDOR and repo_override is not None:
-        if any(c in repo_override for c in "\n\r\x00"):
+    if unit == VENDOR:
+        if any(c in repo for c in "\n\r\x00"):
             raise ValueError("--repo must be a single-line path")
-        escaped = repo_override.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+        escaped = repo.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
         content += f'Environment="MANDEYE_REPO={escaped}"\n'
     path = directory / "10-mandeye-account.conf"
     with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as out:
@@ -110,7 +119,7 @@ def activate(unit, repo_override):
         raise ValueError(f"Copy a scanner example from /usr/share/mandeye/examples/ to {CONFIG} first.")
     as_account(user, "/opt/mandeye/control_program", "--validate-config", str(CONFIG))
     config = json.loads(CONFIG.read_text())
-    repo = recording_directory(unit, repo_override)
+    repo = repo_override if repo_override is not None else recording_directory(unit, user)
     check_storage(user, repo)
     check_device(user, config["gpiochip"])
     if config["gnss"]:
@@ -127,10 +136,13 @@ def activate(unit, repo_override):
 
     for service in OWNER_UNITS:
         if property_of(service, "LoadState") == "loaded":
-            write_account(service, user, repo_override)
+            write_account(service, user, repo)
     subprocess.run(["systemctl", "daemon-reload"], check=True)
     if property_of(unit, "User") != user:
         raise ValueError(f"An existing systemd override selects a different User for {unit}. Check systemctl cat {unit}.")
+    effective_repo = recording_directory(unit, user)
+    if Path(effective_repo) != Path(repo):
+        raise ValueError(f"{unit} selects {effective_repo!r}, but the checked mount is {repo!r}. Check systemctl cat {unit}.")
     PENDING.unlink(missing_ok=True)
     services = ([FAKE] if config["fake_pps"] else []) + ([SLAVE] if config["slave_pps"] else []) + [unit]
     subprocess.run(["systemctl", "enable", "--now", *services], check=True)
