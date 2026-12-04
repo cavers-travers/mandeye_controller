@@ -25,7 +25,9 @@ void writeFile(const std::filesystem::path& path, Write write)
 }
 } // namespace
 
-LazStats saveScanData(const ScanChunk& data, const std::filesystem::path& directory, int chunk,
+LazStats saveScanData(const ScanChunk& data,
+					  const std::filesystem::path& directory,
+					  int chunk,
 					  const std::function<std::string(const LazStats&)>& statusReport)
 {
 	auto closeDirectory = [](DIR* handle) { closedir(handle); };
@@ -53,8 +55,8 @@ LazStats saveScanData(const ScanChunk& data, const std::filesystem::path& direct
 		for(const auto& p : *data.imu)
 		{
 			if(p.timestamp > 0)
-				out << p.timestamp << " " << p.gyro_x << " " << p.gyro_y << " " << p.gyro_z << " " << p.acc_x << " " << p.acc_y << " " << p.acc_z << " "
-					<< p.laser_id << " " << p.epoch_time << "\n";
+				out << p.timestamp << " " << p.gyro_x << " " << p.gyro_y << " " << p.gyro_z << " " << p.acc_x << " " << p.acc_y << " " << p.acc_z
+					<< " " << p.laser_id << " " << p.epoch_time << "\n";
 		}
 	});
 	writeFile(file("lidar", ".sn"), [&](std::ostream& out) {

@@ -141,7 +141,7 @@ async function publish(github, context, buildResult, attempt) {
       workflow_id: trigger?.workflow_id || 'build-deb.yml', head_sha: pr.head.sha, event: 'pull_request',
     }), pr);
     const run = await latestRun();
-    if (!previous && !run && !trigger) continue;
+    if (!previous && !run && context.eventName === 'schedule') continue;
     const directResult = direct && run?.id === context.runId && run.run_attempt === attempt &&
       context.sha === pr.merge_commit_sha ? buildResult : '';
     let artifacts = [];

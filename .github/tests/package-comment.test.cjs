@@ -201,6 +201,15 @@ test('default-branch PR synchronization invalidates an obsolete fork link before
   assert.doesNotMatch(fixture.published[0].body, /\/artifacts\//);
 });
 
+test('a newly opened fork PR shows availability while its first build awaits approval', async () => {
+  const fixture = mockGitHub({runs: []});
+  await publish(fixture.github, {...event, eventName: 'pull_request_target',
+    payload: {repository: base.repo, pull_request: pr}}, '', 1);
+  assert.equal(fixture.published.length, 1);
+  assert.match(fixture.published[0].body, /Waiting for a build/);
+  assert.doesNotMatch(fixture.published[0].body, /\/artifacts\//);
+});
+
 test('only a publisher-only rerun adds the carried package to the summary of its own attempt', async () => {
   const p = {...pr, head: {...pr.head, repo: base.repo}};
   const current = {...run, head_repository: base.repo, run_attempt: 2};

@@ -109,8 +109,10 @@ DeviceConfig parseDevice(nlohmann::json document, const std::string& path)
 
 	const Field leds = root.member("leds");
 	leds.object({"stationary", "write", "continuous", "buzzer"});
-	const std::pair<LED, const char*> ledRoles[] = {{LED::LED_GPIO_STOP_SCAN, "stationary"}, {LED::LED_GPIO_COPY_DATA, "write"},
-													{LED::LED_GPIO_CONTINOUS_SCANNING, "continuous"}, {LED::BUZZER, "buzzer"}};
+	const std::pair<LED, const char*> ledRoles[] = {{LED::LED_GPIO_STOP_SCAN, "stationary"},
+													{LED::LED_GPIO_COPY_DATA, "write"},
+													{LED::LED_GPIO_CONTINOUS_SCANNING, "continuous"},
+													{LED::BUZZER, "buzzer"}};
 	for(const auto& [id, key] : ledRoles)
 	{
 		const auto field = leds.member(key);
@@ -120,7 +122,8 @@ DeviceConfig parseDevice(nlohmann::json document, const std::string& path)
 
 	const Field buttons = root.member("buttons");
 	buttons.object({"stationary", "continuous"});
-	const std::pair<BUTTON, const char*> buttonRoles[] = {{BUTTON::BUTTON_STOP_SCAN, "stationary"}, {BUTTON::BUTTON_CONTINOUS_SCANNING, "continuous"}};
+	const std::pair<BUTTON, const char*> buttonRoles[] = {{BUTTON::BUTTON_STOP_SCAN, "stationary"},
+														  {BUTTON::BUTTON_CONTINOUS_SCANNING, "continuous"}};
 	for(const auto& [id, key] : buttonRoles)
 	{
 		const auto field = buttons.member(key);

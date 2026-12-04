@@ -20,6 +20,8 @@ struct ScanChunk
 
 // Returns only after the LAZ and its accompanying files have been written and synced.
 // The saved status describes this chunk before its result is published to the live panel.
-LazStats saveScanData(const ScanChunk& data, const std::filesystem::path& directory, int chunk,
+LazStats saveScanData(const ScanChunk& data,
+					  const std::filesystem::path& directory,
+					  int chunk,
 					  const std::function<std::string(const LazStats&)>& statusReport);
 } // namespace mandeye
