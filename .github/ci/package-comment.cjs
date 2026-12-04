@@ -27,10 +27,21 @@ function uploadAttempt(run, jobs) {
   const attempt = Math.max(...builds.map(j => j.run_attempt));
   const latest = builds.filter(j => j.run_attempt === attempt);
   if (latest.length !== 1 || latest[0].status !== 'completed' || latest[0].conclusion !== 'success') return null;
+  const build = latest[0];
+  // On publisher-only retries GitHub may copy a successful build to a new
+  // job ID and run_attempt while preserving its runner and execution interval.
+  const sameExecution = j => j === build || (j.name === build.name &&
+    j.status === 'completed' && j.conclusion === 'success' &&
+    Number.isSafeInteger(build.runner_id) && build.runner_id > 0 && j.runner_id === build.runner_id &&
+    Number.isFinite(Date.parse(build.started_at)) && Date.parse(build.completed_at) > Date.parse(build.started_at) &&
+    j.started_at === build.started_at && j.completed_at === build.completed_at);
+  const uploaded = Math.min(...builds.filter(sameExecution).map(j => j.run_attempt));
+  if (builds.filter(j => j.run_attempt === uploaded).length !== 1) return null;
   // Only a rerun of the comment jobs can inherit a package. A failed, skipped
   // or incomplete newer build must never fall back to an older artifact.
-  if (jobs.some(j => j.run_attempt > attempt && !['result / comment', 'building / comment'].includes(j.name))) return null;
-  return attempt;
+  if (jobs.some(j => j.run_attempt > uploaded && !sameExecution(j) &&
+    !['result / comment', 'building / comment'].includes(j.name))) return null;
+  return uploaded;
 }
 
 function availability(run, artifacts, directResult, merge, now, artifactAttempt) {

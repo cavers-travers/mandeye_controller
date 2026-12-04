@@ -183,6 +183,24 @@ test('a failed, ambiguous or concurrent uploader prevents reuse of an earlier su
   }
 });
 
+test('GitHub copies completed jobs to a publisher retry with new IDs and the original execution times', async () => {
+  const third = {...run, run_attempt: 3};
+  const second = {...job(2), id: 202, runner_id: 17,
+    started_at: '2026-12-04T12:39:19Z', completed_at: '2026-12-04T13:00:19Z'};
+  const copy = {...second, id: 303, run_attempt: 3};
+  const files = [{...artifact, name: artifact.name.replace('-a1.deb', '-a2.deb')}];
+  const retry = updated => mockGitHub({runs: [third], artifacts: files,
+    jobs: [job(1), second, job(2, 'result / comment'), job(3, 'building / comment'), updated, job(3, 'result / comment')]});
+  const carried = retry(copy);
+  await publish(carried.github, event, '', 1);
+  assert.match(carried.published[0].body, /-a2\.deb/);
+  for (const change of [{runner_id: 19}, {completed_at: '2026-12-04T13:15:05Z'}, {started_at: null}]) {
+    const different = retry({...copy, ...change});
+    await publish(different.github, event, '', 1);
+    assert.doesNotMatch(different.published[0].body, /\/artifacts\//);
+  }
+});
+
 test('a new run or attempt starting during discovery cannot publish the older download', async () => {
   for (const fresh of [{...run, run_attempt: 2}, {...run, id: 777, run_number: 23}]) {
     const fixture = mockGitHub({refreshedRuns: [{...fresh, status: 'in_progress', conclusion: null}, run]});
