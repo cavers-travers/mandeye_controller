@@ -1,0 +1,158 @@
+#!/usr/bin/python3
+"""Check a scanner and activate its services from the owner's sudo session."""
+import argparse
+import json
+import os
+from pathlib import Path
+import pwd
+import shlex
+import subprocess
+import sys
+import tempfile
+
+
+CONFIG = Path("/etc/mandeye/device.json")
+SELECTION = CONFIG.with_name("controller-unit")
+PENDING = Path("/var/lib/mandeye/awaiting-activation")
+VENDOR = "mandeye_controller.service"
+FAKE = "mandeye_fake_pps.service"
+SLAVE = "mandeye_slave_pps.service"
+OWNER_UNITS = (VENDOR, "mandeye_libcamera_cam0.service", "mandeye_libcamera_cam1.service",
+               "mandeye_extra_gnss.service", "mandeye_oled_status.service",
+               "mandeye_murata_uart_driver.service", "mandeye_picamera.service",
+               "mandeye_picamera_ftp.service")
+
+
+def property_of(unit, name):
+    return subprocess.check_output(
+        ["systemctl", "show", "--value", "--property=" + name, unit], text=True
+    ).strip()
+
+
+def selected_unit():
+    return SELECTION.read_text().strip() if SELECTION.exists() else VENDOR
+
+
+def report(unit):
+    print(f"Unit={unit}\nUser={property_of(unit, 'User') or 'root'}\nExecStart={property_of(unit, 'ExecStart')}", flush=True)
+
+
+def as_account(user, *args):
+    account = pwd.getpwnam(user)
+    subprocess.run(args, check=True, user=account.pw_uid, group=account.pw_gid,
+                   extra_groups=os.getgrouplist(user, account.pw_gid))
+
+
+def check_device(user, path):
+    if not Path(path).is_char_device():
+        raise ValueError(f"{path}: missing character device (required by {user})")
+    for mode in ("-r", "-w"):
+        try:
+            as_account(user, "/usr/bin/test", mode, path)
+        except subprocess.CalledProcessError:
+            raise ValueError(f"{path}: {user} needs read and write access") from None
+
+
+def recording_directory(unit, override):
+    if override is not None:
+        return override
+    if property_of(unit, "EnvironmentFiles"):
+        raise ValueError("This unit uses EnvironmentFile=. Set MANDEYE_REPO there and pass the same directory with --repo.")
+    environment = dict(item.split("=", 1) for item in shlex.split(property_of(unit, "Environment")))
+    return environment.get("MANDEYE_REPO", "/media/usb")
+
+
+def check_storage(user, directory):
+    repo = Path(directory)
+    if not repo.is_absolute() or not repo.is_dir():
+        raise ValueError(f"{directory}: mount the recording drive and specify its absolute directory")
+    # Print the kernel's mount information, including bind mounts and subdirectories.
+    mount = json.loads(subprocess.check_output(
+        ["findmnt", "--json", "--target", str(repo), "--output", "SOURCE,TARGET"], text=True
+    ))["filesystems"][0]
+    print(f"Recordings: {repo} on {mount['source']} mounted at {mount['target']}", flush=True)
+    if repo.stat().st_dev == os.stat("/").st_dev or mount["target"] == "/":
+        raise ValueError(f"{repo}: on the system filesystem. Mount the recording drive before activation.")
+    try:
+        # Exercise creation and deletion with the service UID and supplementary groups.
+        as_account(user, sys.executable, "-c",
+                   "import sys,tempfile; tempfile.TemporaryFile(dir=sys.argv[1]).close()", str(repo))
+    except subprocess.CalledProcessError:
+        raise ValueError(f"{repo}: the service account {user} could not create a recording file") from None
+
+
+def write_account(unit, user, repo_override):
+    directory = Path("/etc/systemd/system") / (unit + ".d")
+    directory.mkdir(exist_ok=True)
+    content = f"[Service]\nUser={user}\n"
+    if unit == VENDOR and repo_override is not None:
+        if any(c in repo_override for c in "\n\r\x00"):
+            raise ValueError("--repo must be a single-line path")
+        escaped = repo_override.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+        content += f'Environment="MANDEYE_REPO={escaped}"\n'
+    path = directory / "10-mandeye-account.conf"
+    with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as out:
+        out.write(content)
+        os.fchmod(out.fileno(), 0o644)
+    os.replace(out.name, path)
+
+
+def activate(unit, repo_override):
+    user = os.environ.get("SUDO_USER")
+    if os.geteuid() != 0 or not user or pwd.getpwnam(user).pw_uid == 0:
+        raise ValueError("Run sudo mandeye-activate from your scanner's existing non-root login.")
+    if unit != VENDOR or (not PENDING.exists() and not Path(
+            "/etc/systemd/system/mandeye_controller.service.d/10-mandeye-account.conf").is_file()):
+        raise ValueError("This is an existing installation. Check mandeye-activate --status and start the selected service manually.")
+    if property_of(unit, "ActiveState") not in ("inactive", "failed"):
+        raise ValueError(f"Finish the recording and stop {unit} before activation.")
+    if not CONFIG.is_file():
+        raise ValueError(f"Copy a scanner example from /usr/share/mandeye/examples/ to {CONFIG} first.")
+    as_account(user, "/opt/mandeye/control_program", "--validate-config", str(CONFIG))
+    config = json.loads(CONFIG.read_text())
+    repo = recording_directory(unit, repo_override)
+    check_storage(user, repo)
+    check_device(user, config["gpiochip"])
+    if config["gnss"]:
+        check_device(user, config["gnss"]["uart"])
+    if config["fake_pps"]:
+        fake_user = property_of(FAKE, "User") or "root"
+        check_device(fake_user, config["gpiochip"])
+        for output in config["fake_pps"]:
+            check_device(fake_user, output["uart"])
+    if config["slave_pps"]:
+        slave_user = property_of(SLAVE, "User") or "root"
+        check_device(slave_user, config["slave_pps"]["uart"])
+        check_device(slave_user, config["slave_pps"]["device"])
+
+    for service in OWNER_UNITS:
+        if property_of(service, "LoadState") == "loaded":
+            write_account(service, user, repo_override)
+    subprocess.run(["systemctl", "daemon-reload"], check=True)
+    if property_of(unit, "User") != user:
+        raise ValueError(f"An existing systemd override selects a different User for {unit}. Check systemctl cat {unit}.")
+    PENDING.unlink(missing_ok=True)
+    services = ([FAKE] if config["fake_pps"] else []) + ([SLAVE] if config["slave_pps"] else []) + [unit]
+    subprocess.run(["systemctl", "enable", "--now", *services], check=True)
+    for service in services:
+        subprocess.run(["systemctl", "is-active", "--quiet", service], check=True)
+    report(unit)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--status", action="store_true", help="show the effective unit, account and command")
+    parser.add_argument("--repo", help="use this mounted directory for recordings")
+    args = parser.parse_args()
+    unit = selected_unit()
+    if args.status:
+        report(unit)
+    else:
+        activate(unit, args.repo)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as error:
+        sys.exit(f"mandeye-activate: {error}")

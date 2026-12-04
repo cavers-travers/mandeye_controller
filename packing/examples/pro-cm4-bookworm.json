@@ -1,0 +1,43 @@
+{
+  "name": "pro-cm4-bookworm",
+  "gpiochip": "/dev/gpiochip0",
+  "leds": {
+    "stationary": 20,
+    "write": 16,
+    "continuous": 21,
+    "buzzer": 24
+  },
+  "buttons": {
+    "stationary": {
+      "gpio": 25,
+      "pull": "down"
+    },
+    "continuous": {
+      "gpio": 8,
+      "pull": "down"
+    }
+  },
+  "gnss": {
+    "uart": "/dev/ttyAMA3",
+    "baud": 38400
+  },
+  "fake_pps": [
+    {
+      "gpio": 3,
+      "uart": "/dev/ttyAMA2"
+    },
+    {
+      "gpio": 2,
+      "uart": "/dev/ttyAMA5"
+    }
+  ],
+  "slave_pps": null,
+  "operation": {
+    "benchmark_usb": false,
+    "wait_for_lidar_sync": false,
+    "autostart_recording": false,
+    "stop_presses": 3,
+    "beep_on_laz": false,
+    "restart_on_usb_error": false
+  }
+}

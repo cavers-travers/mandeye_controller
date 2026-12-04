@@ -1,106 +1,49 @@
-name: Comment with ARM64 packages
+name: Update the ARM64 package comment
 
 on:
   workflow_call:
-  # A separate workflow can comment after a fork PR build with a read-only token.
+    inputs:
+      build_result:
+        type: string
+        default: ''
   workflow_run:
     workflows: ["Test packages (Bookworm ARM64)"]
-    types: [completed]
+    types: [requested, in_progress, completed]
+  schedule:
+    - cron: '37 * * * *'
 
 permissions: {}
 
 jobs:
   comment:
     if: >-
-      github.event_name == 'pull_request' ||
+      github.event_name == 'schedule' ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.id == github.event.repository.id) ||
       (github.event_name == 'workflow_run' &&
-       github.event.workflow_run.event == 'pull_request' &&
-       github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.head_repository.id != github.event.repository.id)
+       github.event.workflow_run.path == '.github/workflows/build-deb.yml' &&
+       github.event.workflow_run.event == 'pull_request')
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       actions: read
       pull-requests: write
     concurrency:
-      group: >-
-        test-deb-comment-${{ github.event.pull_request.head.repo.id || github.event.workflow_run.head_repository.id }}-${{ github.event.pull_request.head.ref || github.event.workflow_run.head_branch }}
+      group: field-deb-comment-writer
       queue: max
-
     steps:
-      - name: Post or update the package links
-        uses: actions/github-script@v9
+      # For workflow_run and schedule this SHA belongs to the publisher on
+      # the default branch. The reusable PR path above accepts same-repo PRs only.
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/ci
+      - uses: actions/github-script@v9
+        env:
+          BUILD_RESULT: ${{ inputs.build_result }}
+          ATTEMPT: ${{ github.run_attempt }}
         with:
           script: |
-            const run = context.payload.workflow_run;
-            if (run && (run.path !== '.github/workflows/build-deb.yml' ||
-                        run.event !== 'pull_request' || run.conclusion !== 'success')) {
-              return;
-            }
-
-            const repo = context.repo;
-            const repoId = context.payload.repository.id;
-            const runId = run?.id ?? context.runId;
-            const eventPR = context.payload.pull_request;
-            const head = run ? { repo: run.head_repository, ref: run.head_branch, sha: run.head_sha } : eventPR?.head;
-            if (!head?.repo) return;
-
-            let candidates = eventPR ? [eventPR] : (run.pull_requests ?? []);
-            if (!candidates.length) {
-              // Fork runs can lack a PR number. A closed PR can still be the source of the run.
-              const pulls = await github.paginate(github.rest.pulls.list, {
-                ...repo, state: 'all', head: `${head.repo.owner.login}:${head.ref}`,
-              });
-              candidates = pulls.filter(pr =>
-                pr.base.repo.id === repoId && pr.head.repo?.id === head.repo.id && pr.head.ref === head.ref &&
-                pr.head.sha === head.sha && pr.created_at <= run.created_at);
-            }
-            if (candidates.length !== 1) {
-              core.info('GitHub metadata does not identify a unique PR for this run.');
-              return;
-            }
-
-            const [candidate] = candidates;
-            const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, { ...repo, run_id: runId });
-            const comments = await github.paginate(github.rest.issues.listComments, { ...repo, issue_number: candidate.number });
-            const { data: pr } = await github.rest.pulls.get({ ...repo, pull_number: candidate.number });
-            const mergeSha = pr.merge_commit_sha;
-            if (pr.state !== 'open' || pr.base.repo.id !== repoId || pr.base.ref !== candidate.base.ref ||
-                pr.head.repo?.id !== head.repo.id || pr.head.ref !== head.ref || pr.head.sha !== head.sha ||
-                !mergeSha || (eventPR && mergeSha !== context.sha)) return;
-
-            const variants = [
-              { hardware: 'standard-rpi4', label: 'Raspberry Pi 4' },
-              { hardware: 'standard-rpi5', label: 'Raspberry Pi 5' },
-              { hardware: 'pro-cm4-bookworm', label: 'Mandeye Pro (CM4)' },
-              { hardware: 'direct-cm5', label: 'CM5 Direct' },
-            ];
-            for (const variant of variants) {
-              const name = `mandeye-${variant.hardware}-bookworm-arm64-${mergeSha}.deb`;
-              variant.artifact = artifacts.find(artifact => !artifact.expired && artifact.name === name);
-            }
-            if (variants.some(variant => !variant.artifact)) {
-              core.info('All packages for the current PR merge revision are required.');
-              return;
-            }
-
-            const runUrl = `${context.serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${runId}`;
-            const marker = '<!-- mandeye-arm64-packages -->';
-            const expiry = variants.map(({ artifact }) => artifact.expires_at).sort()[0].slice(0, 10);
-            const body = [
-              marker,
-              '### Raspberry Pi OS Bookworm ARM64 test packages',
-              '',
-              `Built from PR head \`${head.sha.slice(0, 7)}\` and test merge \`${mergeSha.slice(0, 7)}\`.`,
-              '',
-              ...variants.map(({ label, artifact }) => `- [Download ${label} .deb](${runUrl}/artifacts/${artifact.id})`),
-              '',
-              `Sign in to GitHub to download. The links expire on ${expiry}. [Actions run](${runUrl})`,
-            ].join('\n');
-
-            const previous = comments.find(comment =>
-              comment.user?.login === 'github-actions[bot]' && comment.body?.startsWith(marker));
-            if (!previous) {
-              await github.rest.issues.createComment({ ...repo, issue_number: pr.number, body });
-            } else if (previous.body !== body) {
-              await github.rest.issues.updateComment({ ...repo, comment_id: previous.id, body });
-            }
+            const { publish } = require('./.github/ci/package-comment.cjs');
+            await publish(github, context, process.env.BUILD_RESULT, Number(process.env.ATTEMPT));

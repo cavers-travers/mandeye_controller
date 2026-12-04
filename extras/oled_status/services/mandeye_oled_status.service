@@ -1,6 +1,6 @@
 [Unit]
 Description=Mandeye OLED status display service
-After=multi-user.target mandeye_controller.service
+After=mandeye_controller.service
 
 [Service]
 User=pi

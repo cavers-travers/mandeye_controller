@@ -1,4 +1,5 @@
 name: Test packages (Bookworm ARM64)
+run-name: Bookworm ARM64 PR ${{ github.event.pull_request.number || 0 }} ${{ (github.event.action != 'edited' || github.event.changes.base != null) && github.sha || 'skipped-edit' }}
 
 on:
   pull_request:
@@ -8,105 +9,109 @@ on:
 permissions:
   contents: read
 
+# Keep each run independent. Re-running an older revision (including a matrix
+# build from the previous workflow) must never cancel a newer revision.
 jobs:
+  building:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      (github.event.action != 'edited' || github.event.changes.base != null)
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    uses: ./.github/workflows/comment-deb.yml
+
   build:
-    name: .deb (${{ matrix.hardware }})
+    name: Build and test .deb
     if: github.event.action != 'edited' || github.event.changes.base != null
-    concurrency:
-      group: test-deb-${{ github.event.pull_request.number || github.ref }}-${{ matrix.hardware }}
-      cancel-in-progress: true
     runs-on: ubuntu-24.04-arm
-    container: debian:bookworm
-    defaults:
-      run:
-        shell: bash
-    strategy:
-      fail-fast: false
-      matrix:
-        hardware: [standard-rpi4, standard-rpi5, pro-cm4-bookworm, direct-cm5]
+    permissions:
+      contents: read
+      actions: read
     env:
-      MANDEYE_HARDWARE: ${{ matrix.hardware }}
-
+      PACKAGE: mandeye-multisensor-bookworm-arm64-${{ github.sha }}-a${{ github.run_attempt }}.deb
+      LEGACY_SHA: e1b5bd69ec38a4c05ca5a6110ae87803709ea2c4
     steps:
-      - name: Install build dependencies
-        run: |
-          apt-get update -o APT::Update::Error-Mode=any -qq
-          apt-get install -y --no-install-recommends ca-certificates curl
-
-          keyring=/usr/share/keyrings/mandeye-raspberrypi.asc
-          curl --fail --silent --show-error --location --retry 3 \
-            https://archive.raspberrypi.com/debian/raspberrypi.gpg.key --output "$keyring"
-          fingerprint=CF8A1AF502A2AA2D763BAE7E82B129927FA3303E
-          printf '%s\n' "deb [signed-by=$keyring,$fingerprint] https://archive.raspberrypi.com/debian/ bookworm main" \
-            > /etc/apt/sources.list.d/raspberrypi.list
-
-          # Use Raspberry Pi OS packages for the camera stack on Debian Bookworm.
-          cat > /etc/apt/preferences.d/raspberrypi-camera <<'PREFERENCES'
-          Package: libcamera* libpisp*
-          Pin: origin archive.raspberrypi.com
-          Pin-Priority: 900
-
-          Package: *
-          Pin: origin archive.raspberrypi.com
-          Pin-Priority: -1
-          PREFERENCES
-
-          apt-get update -o APT::Update::Error-Mode=any -qq
-          apt-get install -y --no-install-recommends \
-            build-essential cmake file git pkg-config \
-            libserial-dev libgpiod-dev libzmq3-dev libboost-all-dev \
-            libpistache-dev rapidjson-dev nlohmann-json3-dev cppzmq-dev \
-            libcamera-dev libopencv-dev pps-tools
-          dpkg-query -W libcamera-dev
-
       - uses: actions/checkout@v6
         with:
           submodules: recursive
           persist-credentials: false
 
-      - name: Build and verify package
-        id: package
+      - name: Test package comment selection
+        run: node --test .github/tests/*.test.cjs
+
+      - name: Get the previous Pro CM4 package
+        id: legacy
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          build_dir="build-$MANDEYE_HARDWARE"
-          package_name="mandeye-$MANDEYE_HARDWARE-bookworm-arm64-$(git rev-parse HEAD)"
-          cmake -S . -B "$build_dir" -DCMAKE_BUILD_TYPE=Release \
-            -DMANDEYE_HARDWARE_HEADER="mandeye-$MANDEYE_HARDWARE.h" \
-            -DMANDEYE_USE_LIBCAMERA=ON
-          cmake --build "$build_dir" --parallel "$(nproc)"
-          cpack --config "$build_dir/CPackConfig.cmake" -G DEB -B "$build_dir/deb" \
-            -D "CPACK_PACKAGE_FILE_NAME=$package_name" \
-            -D CPACK_DEBIAN_PACKAGE_SHLIBDEPS=ON -D CPACK_DEBIAN_PACKAGE_DEPENDS=systemd \
-            -D CPACK_DEBIAN_PACKAGE_RECOMMENDS=linuxptp
+          mkdir -p "$RUNNER_TEMP/packages"
+          cd "$RUNNER_TEMP/packages"
+          if gh api repos/dlubom/mandeye_controller/actions/artifacts/15634455618/zip > legacy.deb &&
+              echo '4e87aa6468852a163a521945c0d10fba3f19a7352fe5d64f6ac8619e0cfe3d2c  legacy.deb' | sha256sum --check; then
+            echo 'rebuild=false' >> "$GITHUB_OUTPUT"
+          else
+            rm -f legacy.deb
+            echo 'rebuild=true' >> "$GITHUB_OUTPUT"
+          fi
 
-          package="$build_dir/deb/$package_name.deb"
-          test "$(dpkg-deb -f "$package" Architecture)" = arm64
-          test "$(dpkg-deb -f "$package" Recommends)" = linuxptp
-          dpkg-deb -c "$package" > "$build_dir/deb/contents.txt"
-          grep -q ' ./opt/mandeye/control_program$' "$build_dir/deb/contents.txt"
-          grep -q ' ./opt/mandeye/extras/mandeye_libcamera$' "$build_dir/deb/contents.txt"
-          dpkg-deb -f "$package" Package Version Architecture Depends Recommends
-          printf 'path=%s\n' "$package" >> "$GITHUB_OUTPUT"
+      - name: Check out the exact legacy sources when the old artifact is unavailable
+        if: steps.legacy.outputs.rebuild == 'true'
+        uses: actions/checkout@v6
+        with:
+          repository: dlubom/mandeye_controller
+          ref: ${{ env.LEGACY_SHA }}
+          path: legacy
+          submodules: recursive
+          persist-credentials: false
 
-      - name: Upload package
+      - name: Build on Raspberry Pi OS Bookworm ARM64 libraries
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/src" -w /src -v "$RUNNER_TEMP/packages:/packages" \
+            -e PACKAGE -e GITHUB_SHA -e LEGACY_SHA debian:bookworm bash .github/ci/build-deb.sh
+
+      - name: Test installed scanner on clean Bookworm
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" -w /src -v "$RUNNER_TEMP/packages:/packages:ro" \
+            -e PACKAGE -e GITHUB_SHA debian:bookworm bash .github/ci/installed-scan.sh
+
+      - name: Test fresh installation and real dpkg migration
+        run: |
+          bash tests/package/boot-test.sh "$RUNNER_TEMP/packages/$PACKAGE" "$RUNNER_TEMP/packages/legacy.deb"
+
+      - name: Upload the tested package
         id: upload
         uses: actions/upload-artifact@v7
         with:
-          path: ${{ steps.package.outputs.path }}
+          name: ${{ env.PACKAGE }}
+          path: ${{ runner.temp }}/packages/${{ env.PACKAGE }}
           archive: false
+          overwrite: true
           retention-days: 14
           if-no-files-found: error
 
-      - name: Link package in the run summary
+      - name: Verify the raw artifact digest
         env:
+          ARTIFACT_DIGEST: ${{ steps.upload.outputs.artifact-digest }}
           PACKAGE_URL: ${{ steps.upload.outputs.artifact-url }}
-        run: printf '[Download %s package](%s)\n' "$MANDEYE_HARDWARE" "$PACKAGE_URL" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          cd "$RUNNER_TEMP/packages"
+          digest=$(sha256sum "$PACKAGE" | cut -d' ' -f1)
+          test "$digest" = "${ARTIFACT_DIGEST#sha256:}"
+          printf '[Download %s](%s) (sign in to GitHub)\n\nSHA-256: `%s`\n' \
+            "$PACKAGE" "$PACKAGE_URL" "$digest" >> "$GITHUB_STEP_SUMMARY"
 
-  comment:
-    name: Comment with package links
+  result:
     needs: build
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == github.event.repository.id
+    if: >-
+      always() && needs.build.result != 'skipped' && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.id == github.event.repository.id
     permissions:
+      contents: read
       actions: read
       pull-requests: write
     uses: ./.github/workflows/comment-deb.yml
+    with:
+      build_result: ${{ needs.build.result }}

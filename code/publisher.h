@@ -12,7 +12,7 @@ class Publisher : public mandeye_utils::TimeStampReceiver
 public:
 	std::string_view ContinuesMode = "ContinuesMode";
 	std::string_view StopScanMode = "ChunkedMode";
-	Publisher();
+	explicit Publisher(std::shared_ptr<mandeye_utils::TimeStampProvider> provider);
 	~Publisher();
 	Publisher(const Publisher&) = delete;
 	Publisher& operator=(const Publisher&) = delete;

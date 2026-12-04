@@ -1,0 +1,36 @@
+{
+  "name": "rpi5",
+  "gpiochip": "/dev/gpiochip4",
+  "leds": {
+    "stationary": 26,
+    "write": 19,
+    "continuous": 13,
+    "buzzer": 12
+  },
+  "buttons": {
+    "stationary": {
+      "gpio": 5,
+      "pull": "up"
+    },
+    "continuous": {
+      "gpio": 6,
+      "pull": "up"
+    }
+  },
+  "gnss": null,
+  "fake_pps": [
+    {
+      "gpio": 17,
+      "uart": "/dev/ttyAMA1"
+    }
+  ],
+  "slave_pps": null,
+  "operation": {
+    "benchmark_usb": true,
+    "wait_for_lidar_sync": false,
+    "autostart_recording": false,
+    "stop_presses": 1,
+    "beep_on_laz": false,
+    "restart_on_usb_error": false
+  }
+}

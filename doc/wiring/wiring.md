@@ -45,14 +45,14 @@ Please make suer that all LEDs are connected through 220 Ohm resistor.
 | 03   | GPIO02 |                   |   |   |            | 5v       | 04  |
 | 05   | GPIO03 |                   |   | X | GND        | GND      | 06  |
 | 07   | GPIO4  |                   |   |   |            | GPI014   | 08  |
-| 09   | GND    | GPS_black         | X | X | GPS_green  | GPI015   | 08  |
+| 09   | GND    | GPS_black         | X | X | GPS_green  | GPIO15   | 10  |
 | 11   | GPI017 |                   |   |   |            | GPI018   | 12  |
 | 13   | GPI027 |                   |   |   | Button1    | GND      | 14  |
 | 15   | GPI022 |                   |   |   |            | GPIO23   | 16  |
 | 17   | 3.3V   |                   |   |   |            | GPIO24   | 18  |
 | 19   | GPI010 |                   |   |   | Button2    | GND      | 20  |
 | 21   | GPI009 |                   |   |   |            | GPIO25   | 22  |
-| 23   | GPI011 |                   |   |   |            | GPIO28   | 24  |
+| 23   | GPI011 |                   |   |   |            | GPIO08   | 24  |
 | 25   | GND    | 0V                | X |   |            | GPIO07   | 26  |
 | 27   | GPI000 |                   | X |   |            | ID_SC    | 28  |
 | 29   | GPIO05 | Button1           | X | X | Buzzer -   | GND      | 30  |

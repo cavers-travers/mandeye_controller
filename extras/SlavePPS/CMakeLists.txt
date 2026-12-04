@@ -8,6 +8,8 @@ include_directories(../../3rd/minmea)
 
 add_executable(slave_pps main.cpp ../../3rd/minmea/minmea.c)
 
+target_link_libraries(slave_pps mandeye_device_config)
+
 install(TARGETS slave_pps
         RUNTIME DESTINATION /opt/mandeye/extras/)
 

@@ -12,7 +12,7 @@ class ButterLidar : public BaseLidarClient
 {
 public:
 	ButterLidar() = default;
-	~ButterLidar() override = default;
+	~ButterLidar() override;
 
 	nlohmann::json produceStatus() override;
 

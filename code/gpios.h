@@ -1,6 +1,6 @@
 #pragma once
 
-#include "hardware_config/hardware_common.h"
+#include "hardware_config/device_config.h"
 #include <atomic>
 #include <mutex>
 #include <nlohmann/json.hpp>
@@ -28,12 +28,11 @@ class GpioClient
 		gpiod_line* m_line{nullptr};
 		uint32_t m_pressedTime{0}; //! time when button was pressed
 		GPIO::GPIO_PULL m_pullMode; //! pull up or down
-		bool m_pressed; //! is button pressed
+		bool m_pressed{false}; //! is button pressed
 		Callbacks m_callbacks; //! callbacks to call when button is pressed
 		static constexpr int DEBOUNCE_TIME = 2; //! debounce time in cycles
 
 		static bool GetButtonState(const ButtonData& button);
-		void CallUserCallbacks();
 	};
 
 	struct LedData
@@ -47,7 +46,7 @@ class GpioClient
 public:
 	//! Constructor
 	//! @param sim if true hardware is not called
-	GpioClient(bool sim);
+	GpioClient(const hardware::DeviceConfig& device, bool sim);
 
 	//! Destructor
 	~GpioClient();
@@ -110,7 +109,6 @@ private:
 	std::atomic<bool> m_running{true};
 };
 
-inline std::mutex gpioClientPtrLock;
 inline std::shared_ptr<GpioClient> gpioClientPtr;
 
 } // namespace mandeye

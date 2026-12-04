@@ -10,27 +10,7 @@
 #include <unistd.h>
 #include <unordered_map>
 
-#include "mandeye_utils.h"
-#include <gpios.h>
-#include <hardware_config/mandeye.h>
-
-static const std::unordered_map<int, speed_t> baud_map = {
-	{4800, B4800},
-	{9600, B9600},
-	{19200, B19200},
-	{38400, B38400},
-	{57600, B57600},
-	{115200, B115200},
-	{230400, B230400},
-};
-
-static std::optional<speed_t> baudrate_to_constant(int baud)
-{
-	auto it = baud_map.find(baud);
-	if(it != baud_map.end())
-		return it->second;
-	return std::nullopt;
-}
+#include "hardware_config/device_config.h"
 
 static void setup_uart(int fd, speed_t baud)
 {
@@ -57,27 +37,23 @@ static void setup_uart(int fd, speed_t baud)
 	tcsetattr(fd, TCSANOW, &tty);
 }
 
-std::string getEnvString(const std::string& env, const std::string& def)
+int main(int argc, char** argv)
+try
 {
-	const char* env_p = std::getenv(env.c_str());
-	if(env_p == nullptr)
-		return def;
-	return std::string{env_p};
-}
-
-int main()
-{
-
-	const std::string uartPort =
-		getEnvString("SLAVE_PPS_UART_PORT", mandeye::GetLidarSyncPorts().empty() ? "/dev/ttyAMA1" : mandeye::GetLidarSyncPorts()[0]);
-	const int baudInt = std::stoi(getEnvString("SLAVE_PPS_UART_BAUD_RATE", "9600"));
-	const std::string ppsDevice = getEnvString("SLAVE_PPS_DEVICE", "/dev/pps0");
-
-	const auto baud = baudrate_to_constant(baudInt);
-	if(!baud)
+	const bool validate = argc >= 2 && std::string(argv[1]) == "--validate-config";
+	if(argc > 3 || (argc > 1 && !validate))
+		throw std::runtime_error("Usage: slave_pps [--validate-config [PATH]]");
+	const auto device = hardware::readDeviceConfig(argc == 3 ? argv[2] : hardware::DeviceConfigPath);
+	const auto input = hardware::effectiveSlavePps(device);
+	if(!input)
+		throw std::runtime_error(device.path + ": /slave_pps: configure a PPS device and NMEA input before starting SlavePPS");
+	const auto& uartPort = input->serial.uart;
+	const auto& ppsDevice = input->device;
+	const auto baudInt = input->serial.baud;
+	if(validate)
 	{
-		std::cerr << "Invalid baud rate: " << baudInt << std::endl;
-		return 1;
+		std::cout << nlohmann::json{{"uart", uartPort}, {"baud", baudInt}, {"device", ppsDevice}}.dump() << std::endl;
+		return 0;
 	}
 
 	int uart = open(uartPort.c_str(), O_RDONLY | O_NOCTTY);
@@ -86,7 +62,7 @@ int main()
 		perror("UART open");
 		return 1;
 	}
-	setup_uart(uart, *baud);
+	setup_uart(uart, hardware::serialSpeed(baudInt));
 	FILE* gps = fdopen(uart, "r");
 
 	int ppsfd = open(ppsDevice.c_str(), O_RDONLY);
@@ -154,4 +130,9 @@ int main()
 		else
 			std::cout << "Time set to " << ts.tv_sec << std::endl;
 	}
+}
+catch(const std::exception& e)
+{
+	std::cerr << e.what() << std::endl;
+	return 1;
 }

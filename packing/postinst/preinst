@@ -1,0 +1,48 @@
+#!/bin/sh
+set -eu
+
+case "$1" in
+    upgrade) ;;
+    *) exit 0 ;;
+esac
+
+# This also runs when the installed package predates our maintainer scripts.
+vendor=mandeye_controller.service
+selected=$vendor
+if [ -e /etc/mandeye/controller-unit ]; then
+    selected=$(cat /etc/mandeye/controller-unit)
+    case "$selected" in
+        ''|-*|*[!a-zA-Z0-9_@.:-]*) echo "Invalid unit name in /etc/mandeye/controller-unit" >&2; exit 1 ;;
+        *.service) ;;
+        *) echo "Use a complete .service name in /etc/mandeye/controller-unit" >&2; exit 1 ;;
+    esac
+fi
+
+check_stopped() {
+    unit=$1
+    load=$(systemctl show --property=LoadState --value "$unit") || {
+        echo "Cannot check $unit. A running systemd manager is required for this upgrade." >&2
+        exit 1
+    }
+    case "$load" in
+        loaded|masked) ;;
+        *) echo "Cannot verify $unit (LoadState=$load). Check /etc/mandeye/controller-unit." >&2; exit 1 ;;
+    esac
+    state=$(systemctl show --property=ActiveState --value "$unit")
+    case "$state" in
+        inactive|failed) ;;
+        *)
+            echo "Upgrade refused: $unit is $state. Finish the recording, verify the final files, then stop $unit." >&2
+            exit 1 ;;
+    esac
+}
+
+check_stopped "$selected"
+if [ "$selected" != "$vendor" ]; then
+    canonical=$(systemctl show --property=Id --value "$selected")
+    if [ "$canonical" = "$vendor" ]; then
+        echo "$selected is an alias of $vendor. Remove /etc/mandeye/controller-unit to use the vendor service." >&2
+        exit 1
+    fi
+    check_stopped "$vendor"
+fi

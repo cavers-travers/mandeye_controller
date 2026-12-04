@@ -1,318 +1,143 @@
-# mandeye_controller
+# Mandeye controller
 
-This is an open-hardware hand-held scanner, capable of collecting data for [HDMapping](https://github.com/MapsHD/HDMapping).
+Mandeye is an open-hardware handheld scanner for [HDMapping](https://github.com/MapsHD/HDMapping). One Debian package runs on Raspberry Pi 4, Pi 5, Pro CM4 Bookworm and CM5 Direct. Each scanner keeps its own wiring in `/etc/mandeye/device.json`.
 
-# Hardware documementation
+- [I am installing on a new Raspberry Pi](#install-on-a-new-raspberry-pi)
+- [I am updating a working scanner](#update-a-working-scanner)
 
-## Supported hardware
-We support the following hardware:
-- Raspbery Pi 4 or 5 without any special hardware (bunch of of-the-shelf components and 3D printed parts)
-- Raspbery Pi 4 Compute module with custom carrier board. The carrier board is not part of this repository and is available on request.
+## Download and verify the field package
 
-Both version shares the same software, but are different in hardware (e.g. different GPIO layout, some extra features on custom carrier board).
-The target hardware is defined during compilation time.
-If you want to extend this project to different platforms or hardware, please refer to source code available in [hardware](./code) directory.
+Use **64-bit Raspberry Pi OS Bookworm**. Check `dpkg --print-architecture` for `arm64` and `VERSION_CODENAME` in `/etc/os-release` for `bookworm`. Sign in to GitHub and download the single **.deb** from the PR comment. Open the instructions linked beside it. Both testers should record the same SHA-256. The comment shows the test merge revision, package availability and expiry. [PR #5 download and checksum](https://github.com/dlubom/mandeye_controller/pull/5#issuecomment-7343362678)
 
-
-## 3D Model
-
-The source design is available on Onshape, and you can access it [here](https://cad.onshape.com/documents/a6c6019ccb399ad39d830fad/w/0440af658555626c8fea1136/e/e1bf637894052d9247ac984d?renderMode=0&uiState=651c527c78128a19b84b4be1).
-
-The design files for 3D printing are available in the repository's 3mf directory. You can find the file [ScannerAssembly.3mf](./3mf/ScannerAssembly.3mf) containing the models to be printed.
-
-For optimal results, we recommend printing the assembly with PLA. Don't forget to adjust the 3MF file according to your printer specifications. If you need assistance with this, consider including a brief guide or tips on printer adjustments.
-
-![Scanner Assembly](./3mf/ScannerAssembly.png)
-
-Additionally, we recommend printing a protective cap for Livox Mid-360, which you can find in the [LivoxCap.3mf](./3mf/LivoxCap.3mf) file.
-
-![Livox Cap](./3mf/LivoxCap.png)
-
-Feel free to reach out if you have any questions or need further assistance!
-
-## Bill of Materials
-[Click here to BIM](doc/BIM.md)
-
-## Wiring
-
-[Wiring manual](doc/wiring/wiring.md)
-
-
-## Video guide 
-Time-lapse video guide to build and configure the system.
-
-[Youtube video](https://youtu.be/BXBbuSJMFEo)
-
-> Note: the video will get outdated eventually, please refer to the manual.
-
-# Software
-
-# Important notes
-Currently, Raspbian Bookworm is recommended for the system. The system is tested on Raspbian Bookworm. 
-The version v0.5 supported Bullseye, the current main branch supports Bookworm.
-The software can run other distros (e.g. Ubuntu), but it is not tested and maintained.
-
-## Update system
-```bash
-sudo apt-get update
-sudo apt-get upgrade
-sudo apt-get install build-essential cmake git rapidjson-dev debhelper build-essential ntfs-3g libserial-dev libgpiod-dev libzmq3-dev libpistache-dev libcamera-dev linuxptp debhelper libopencv-dev pps-tools ppsh nlohmann-json3-dev
-```
-
-## Static IP for eth0
+In the directory containing the download, run the following in one shell. Paste the full **test merge**, **attempt number** and **SHA-256** from the comment. Continue only when the check prints `OK`.
 
 ```bash
-sudo nano /etc/dhcpcd.conf
-```
-And add in the end:
-```
-interface eth0
-static ip_address=192.168.1.5/24
-static routers=0.0.0.0    
+read -rp 'Test merge (40 hex digits): ' revision
+read -rp 'Build attempt number: ' attempt
+read -rp 'Package SHA-256 (64 hex digits): ' sha256
+package="mandeye-multisensor-bookworm-arm64-${revision}-a${attempt}.deb"
+printf '%s  %s\n' "$sha256" "$package" | sha256sum --check
 ```
 
-### Systems with network manager [Raspbian Bookwork]
+## Install on a new Raspberry Pi
+
+1. Log in using the existing account that will operate the scanner. Install the verified file. The controller waits for configuration.
+
+   ```bash
+   sudo apt update
+   sudo apt install "./$package"
+   ```
+
+2. Connect the Pi and the Livox head(s) on their dedicated Ethernet network. The controller's default listening address is `192.168.1.5`. For a new NetworkManager profile on that interface, run the commands below from a local console or over Wi-Fi. On an existing scanner, inspect the current profile first.
+
+   ```bash
+   nmcli connection show --active
+   sudo nmcli connection add type ethernet ifname eth0 con-name mandeye-livox \
+     ipv4.method manual ipv4.addresses 192.168.1.5/24 ipv4.never-default yes
+   sudo nmcli connection up mandeye-livox
+   ip -4 address show dev eth0
+   ```
+
+3. Prepare the recording drive. Use `lsblk -o NAME,TRAN,FSTYPE,UUID,MOUNTPOINTS` to identify the USB partition. Configure a persistent mount at `/media/usb`, or keep the scanner's existing mount and `MANDEYE_REPO`. For example, for an existing **exFAT** partition, create the mount point with `sudo install -d /media/usb`, then use `sudoedit /etc/fstab` to add the following line. Replace the three placeholders with the actual USB UUID, `id -u` and `id -g` of the service account.
+
+   ```fstab
+   UUID=<USB-UUID> /media/usb exfat defaults,nofail,uid=<UID>,gid=<GID>,umask=0022 0 0
+   ```
+
+   Run `sudo systemctl daemon-reload`, `sudo mount /media/usb` and `findmnt -T /media/usb -o TARGET,SOURCE,FSTYPE`. For ext4 use its ordinary ownership and mode on the mounted filesystem. Check that the source matches the USB partition and the operator can create a file there.
+
+4. Select the closest wiring example. The package supplies `rpi4.json`, `rpi5.json`, `pro-cm4-bookworm.json` and `cm5-direct.json`. For example:
+
+   ```bash
+   sudo cp /usr/share/mandeye/examples/pro-cm4-bookworm.json /etc/mandeye/device.json
+   sudoedit /etc/mandeye/device.json
+   ```
+
+   Check the GPIO chip and line offsets on this Pi (`gpiodetect` and `gpioinfo` from the `gpiod` package). Match each LED, buzzer and button role to its wire and button pull. Enable the UARTs used by the chosen carrier in `/boot/firmware/config.txt`. Use `dtoverlay -h <overlay-name>` for that board's pin choices. Disable the serial login console on any UART used by the scanner. Reboot after changing overlays, then check the device paths in `/dev`. In particular the historical Pi 4 example specifies `/dev/S0` for GNSS. Enter the actual UART or set `gnss` to `null` if absent. [Raspberry Pi UART configuration](https://www.raspberrypi.com/documentation/computers/configuration.html#configure-uarts)
+
+   **CaveTronic's scanner** uses the Pro CM4 example and the Linux account `mandeye`. Set `gnss` to `null` and `operation.benchmark_usb` to `true`. Verify stationary/write/continuous LEDs on GPIO **20/16/21**, buzzer **24**, and stationary/continuous buttons **25/8**, both pull-down. Keep both FakePPS pairs, **3 → /dev/ttyAMA2** and **2 → /dev/ttyAMA5**. Check `gpiochip` against this unit.
+
+5. With the drive mounted and the lidars connected, run one activation command from the operator account:
+
+   ```bash
+   sudo mandeye-activate
+   ```
+
+   If the scanner uses a different recording mount, pass its absolute path with `sudo mandeye-activate --repo /path/to/recordings`. Check the reported mount source, service account and executable. Activation checks access, starts the controller and enables it at boot. It also starts FakePPS when the configuration defines outputs. Resolve any reported field, device, permission or mount error and repeat the command. GPIO and serial access usually require the `gpio` and `dialout` groups. Continue with [your first scan](#record-and-open-your-first-scan).
+
+## Update a working scanner
+
+1. Identify the service actually running the controller. Check its account, executable, local overrides and boot policy. Use its real name throughout.
+
+   ```bash
+   unit=mandeye_controller.service
+   systemctl show "$unit" -p FragmentPath -p DropInPaths -p User -p ExecStart
+   systemctl is-enabled "$unit"
+   systemctl cat "$unit"
+   ```
+
+   For a custom name, set e.g. `unit=my_scanner.service` **before** the checks above. Register that unit before the first package upgrade:
+
+   ```bash
+   sudo install -d /etc/mandeye
+   printf '%s\n' "$unit" | sudo tee /etc/mandeye/controller-unit
+   ```
+
+2. Finish acquisition before stopping the service. In the web panel choose **Stop Record** for continuous recording, or let a stationary measurement finish. **StopScan starts a stationary measurement.** Wait for the write LED to go out, confirm the final LAZ, IMU and status files and check that the panel shows `IDLE`. The HTTP response to Stop Record arrives before the final write. Stopping systemd during a write can lose buffered samples.
+
+   **First migration from the old CM5 Direct build:** its autostart begins another recording after Stop Record. Plan a maintenance boot **before a field session**, with the controller suppressed from power-on. On a powered-off Pi, edit the boot partition's existing single-line `cmdline.txt` and append `systemd.mask=mandeye_controller.service` (use the actual unit name). Boot with this temporary mask and confirm the controller is inactive. Remove only the added argument before the next normal boot. Read and verify any existing field data before maintenance.
+
+3. Stop the effective controller and stop FakePPS/SlavePPS if they are running so you can restart them with the new configuration. Record which auxiliaries were running. Leave the existing enable/disable/mask policy in place.
+
+   ```bash
+   sudo systemctl stop "$unit"
+   systemctl is-active "$unit"            # expect inactive
+   sudo apt install "./$package"
+   mandeye-activate --status
+   ```
+
+   The package refuses an upgrade while the selected controller is active. Continue only after a safe stop. On a first migration, copy an example as in step 4 above and map **every** pin, pull, UART, PPS pair and operating setting from the scanner's previous header. Later package upgrades retain the local JSON. Inspect existing SlavePPS overrides with `systemctl cat mandeye_slave_pps.service`. [SlavePPS inputs and migration](extras/SlavePPS/README.md)
+
+4. Check the effective `User` and `ExecStart`. Existing local units and drop-ins can point to a home-directory build. To switch such a unit deliberately, use `sudo systemctl edit "$unit"`:
+
+   ```ini
+   [Service]
+   ExecStart=
+   ExecStart=/opt/mandeye/control_program
+   ```
+
+   Check `/opt/mandeye/control_program --validate-config`, the recording mount and service account permissions. Start the intended PPS services and controller yourself (`sudo systemctl start "$unit"`), respecting any deliberate mask. For a maintenance boot, first remove the boot argument and reboot under the original policy. A disabled unit can be started for the test without enabling it. Check the running revision below and [record a scan](#record-and-open-your-first-scan).
+
+## Record and open your first scan
+
+1. Open `http://<Pi-address>:8003/` on the scanner network. Allow for the systemd startup delay and lidar discovery. Inspect `http://<Pi-address>:8003/json/status` or run `curl -fsS localhost:8003/json/status | python3 -m json.tool` on the Pi. Compare `hash` to the **test merge** in the download comment. Check `device_config`, `lidar_sdk`, the Livox serial numbers and data flow. Check synchronization when your scanner uses PPS or PTP.
+2. In `IDLE`, choose **Start Record**, confirm `SCANNING`, and collect at least ten seconds. With `operation.autostart_recording` enabled, the controller starts the first recording itself after it becomes ready. Systemd boot enablement controls the service separately.
+3. Choose **Stop Record**. Wait for the controller to finish writing, the write LED to go out and `IDLE` to persist. The status field `lastLazStatus.filename` identifies the final chunk. Open that **lidarNNNN.laz** from the USB drive in CloudCompare. Check its points, the sample rows below the header in **imuNNNN.csv**, and the matching **statusNNNN.json** in the same **continousScanning_NNNN** directory. A short final chunk is normal. After a successful stop, **Start Record** should work again.
+4. For field acceptance, both operators record package SHA-256, running hash, unit/account, actual mount source and final filenames. Reboot and repeat the scan under the chosen boot policy. On the CaveTronic unit, test each LED, buzzer and button, check both USB benchmark speeds in `fs_benchmark`, and check each lidar by serial number. Test each head separately for data and sync, then both together. Save the two-head status and `lidarNNNN.sn` alongside the LAZ and IMU.
+
+## Local settings and diagnostics
+
+The controller reads two files at startup. The local `/etc/mandeye/device.json` selects wiring, PPS and operation. The USB file `mandeye_config.json` in `MANDEYE_REPO` (default `/media/usb/`) carries acquisition settings. A USB `lidar_sdk` takes precedence over `MANDEYE_LIDAR_SDK`, followed by the default `LIVOX_SDK2`. Preserve any `picamera` section for the optional Picamera2 application. The field package includes Livox SDK2 and the `BUTTER_LIDAR` simulator.
+
+
+Change the local `operation` settings independently of the wiring. Finish any scan before restarting the service to apply changes.
+
+| Setting | Effect |
+|---|---|
+| `benchmark_usb` | Measure 10 MB and 1 MB writes at startup and report both speeds under `fs_benchmark`. |
+| `wait_for_lidar_sync` | Require reported lidar synchronization before the scanner becomes ready. |
+| `autostart_recording` | Start one continuous recording when ready. An operator stop returns to `IDLE`. |
+| `stop_presses` | Set the continuous button to one press or three presses to end a recording. The web panel uses one Stop Record command. |
+| `beep_on_laz` | Sound the buzzer after a successful LAZ write. |
+| `restart_on_usb_error` | Exit on the third observation of `USB_IO_ERROR`, allowing the controller's systemd restart policy to take effect. |
 
 ```bash
-sudo nmcli connection add type ethernet ifname eth0 con-name static-eth0 \
-  ipv4.addresses 192.168.1.5/24 \
-  ipv4.gateway 0.0.0.0 \
-  ipv4.method manual 
+systemctl status mandeye_controller.service
+journalctl -u mandeye_controller.service -b
+mandeye-activate --status
+source /opt/mandeye/helpers.sh
 ```
 
-verify with :
-```bash
-nmcli device show eth0
-```
+For a custom unit use `systemctl status "$unit"` and `journalctl -u "$unit" -b`. To test wiring, finish the scan and stop the controller and any other process holding the lines. Run `/opt/mandeye/led_demo` and `/opt/mandeye/button_demo` **one at a time** as the service account. Exit each demo before starting another or resuming services.
 
-eventually you can use
-```bash
-nmtui
-```
-## Clone and build app
-
-Note that, target hardware is defined during compilation time using `-MANDEYE_HARDWARE_HEADER=mandeye-standard-rpi4.h` parameter.
-The `MANDEYE_HARDWARE_HEADER` is one of the headers in `code/hardware_config`:
-```bash
-$ ls ./code/hardware_config/mandeye-*.h
-./code/hardware_config/mandeye-pro-cm4-bookworm.h
-./code/hardware_config/mandeye-pro-cm4-bullseye.h
-./code/hardware_config/mandeye-standard-rpi4.h
-./code/hardware_config/mandeye-standard-rpi5.h
-...
-```
-
-| Hardware header            | What is supported                                |
-|----------------------------|--------------------------------------------------|
-| mandeye-standard-rpi4.h    | Raspberry Pi 4                                   |
-| mandeye-standard-rpi5.h    | Raspberry Pi 5                                   |
-| mandeye-pro-cm4-bookworm.h | Raspberry Pi Compute module 4 plus carrier board |
-| mandeye-direct-cm5.h       | Raspberry Pi Compute module 5 plus carrier board |
-|mandeye-pro-cm4-bullseye.h  | Deprecated                                       |
-
-
-The next example shows how to build the app for Raspberry Pi 4 without a custom carrier board at Raspberry Pi 4.
-```
-git clone https://github.com/JanuszBedkowski/mandeye_controller.git
-cd mandeye_controller
-git submodule init
-git submodule update
-mkdir -p build && cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release -DMANDEYE_HARDWARE_HEADER=mandeye-standard-rpi4.h 
-make -j1 # -j4 can be used for 8 Gb version
-```
-
-## Test wiring and hardware
-Before running the application, you should test the wiring and hardware. You can use the following commands to test the hardware:
-```bash
-cd mandeye_controller/build
-./led_demo
-./button_demo
-```
-Both programs should work correctly, without a need of `sudo`. If not, check if your user is in `gpio` group, if not add it:
-```bash
-sudo usermod -a -G gpio $USER
-```
-
-## Set USB mount
-Follow manual for build and configuration of USB mount
-https://gist.github.com/michalpelka/82d44a21c29f34ee5320c349f8bbf683
-
-```shell
-cd /tmp
-git clone https://github.com/rbrito/usbmount.git
-cd usbmount
-dpkg-buildpackage -us -uc -b
-cd ..
-sudo apt install ./usbmount_0.0.24_all.deb
-```
-
-Edit config `sudo nano /etc/usbmount/usbmount.conf`:
-by changing keys:
-```shell
-FILESYSTEMS="vfat ext2 ext3 ext4 hfsplus ntfs fuseblk exfat"
-FS_MOUNTOPTIONS="-fstype=vfat,users,rw,umask=000 -fstype=exfat,users,rw,umask=000"
-VERBOSE=yes
-```
-Install udev rules:
-```shell
-sudo mkdir /etc/systemd/system/systemd-udevd.service.d
-sudo nano -w /etc/systemd/system/systemd-udevd.service.d/00-my-custom-mountflags.conf
-```
-and add content:
-```shell
-[Service]
-PrivateMounts=no
-```
-
-Restart udev:
-```shell
-sudo systemctl daemon-reexec
-sudo service systemd-udevd restart
-```
-
-Verify if usb mount works correclty:
-```shell
-touch /media/usb/test
-```
-```shell
-tail -f /var/log/syslog
-```
-
-
-# Installing software on target device
-
-  Then you can build the package:
-```bash
-cd mandeye_controller
-mkdir -p build && cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release -DMANDEYE_HARDWARE_HEADER=mandeye-standard-rpi4.h
-make -j1 # -j4 can be used for 8 Gb version
-sudo make install 
-```
-
-## Debian package
-
-You can build a DEB package for easier installation on the target device. 
-It can help with deployment on small 1Gb devices.
-
-```bash
-cd mandeye_controller
-mkdir -p build && cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release -DMANDEYE_HARDWARE_HEADER=mandeye-standard-rpi4.h
-make -j1 # -j4 can be used for 8 Gb version
-sudo make package
-```
-
-The package will be available in the build directory.
-
-### Test packages from GitHub Actions
-
-Download the Raspberry Pi 4, Raspberry Pi 5, Mandeye Pro (CM4), or CM5 Direct `.deb` from the PR comment or the **Test packages (Bookworm ARM64)** run summary.
-Select Mandeye Pro (CM4) for a Compute Module 4 with the custom Mandeye carrier board.
-On 64-bit Raspberry Pi OS Bookworm, install it with `sudo apt install ./<package>.deb`.
-
-# Choosing Lidar SDK
-The software supports different SDKs for the Lidar:
-
-| SDK | Variable | Description                                                                      |                                                               
-|-----|----------|----------------------------------------------------------------------------------|
-| Livox SDK | `LIVOX_SDK2` | Livox SDK version 2 tested with Mid360 and HAP                                   |
-| Ouster SDK | `OUSTER` | Ouster SDK tested with OS-0-64 (ousteros-image-prod-aries-v2.5.3+20240111055903) |
-| Butter Lidar | `BUTTER_LIDAR` | Dummy SDK for documentation and testing purposes                                 |
-
-Those are shared libraries that are loaded at runtime.
-You can set the SDK to use in two ways:
-1. By setting the `MANDEYE_LIDAR_SDK` environment variable to `LIVOX_SDK2` or `OUSTER`.
-2. By putting the config in location '/media/usb/mandeye_config.json' with the following content:
-```json
-{
-  "lidar_sdk": "LIVOX_SDK2"
-}
-```
-
-# Installation and usage of the package
-To install the package, you need to copy it to the target device and install it with `dpkg`:
-```bash
-sudo dpkg -i mandeye_controller-0.1.0-Linux.deb
-```
-
-The package will be installed in `/opt/mandeye/` directory, the service will be added to `/usr/lib/systemd/system/`.
-Note that the service will not start automatically, you need to start it manually or enable it with `systemctl`.
-There is a helper script `/opt/mandeye/helper.sh` that contains some useful commands to start, stop, and restart the service.
-
-If you make any changes post-installation, please run 'sudo systemctl daemon-reload' to reload the service.
-Note that the changes will be disregarded after reinstallation.
-## Post installation
-Those commands need to be run only once after installation.
-
-
-Add it to bashrc:
-```bash
-echo "source /opt/mandeye/helpers.sh" >> ~/.bashrc
-```
-
-After that start required services:
-
-```shell
-mandeye_start
-```
-
-There are optional services that can be started:
-
-## Fake PPS 
-PPS time synchronization generator using GPIO (to other devices)
-```shell
-sudo systemctl enable mandeye_fake_pps.service
-mandeye_fakepps_start # PPS generator using GPIO
-```
-
-PTP time synchronization generator using eth0 (works only on Raspberry Pi 5):
-```shell
-sudo systemctl enable mandeye_ptp4l-gm-eth0.service
-sudo systemctl enable mandeye_phc2sys-gm-eth0.service 
-mandeye_phc2sys_start # PTP clock using eth0
-mandeye_ptp4l_grandmaster_start # 
-```
-
-# SlavePPS
-
-Slave PPS is a serivce that will adjust system time using PPS signal from master PPS + NMEA.
-
-Disable NTP:
-```shell
-sudo systemctl stop systemd-timesyncd
-```
-
-Start service:
-```shell
-sudo systemctl enable mandeye_slave_pps.service
-sudo systemctl start mandeye_slave_pps.service
-```
-
-# Libcamera
-Cameras:
-```shell
-sudo systemctl enable mandeye_libcamera_cam0.service
-sudo systemctl enable mandeye_libcamera_cam1.service
-mandeye_cam0_start
-mandeye_cam1_start
-```
-
-# USB Gnss
-Extra USB Gnss:
-```shell
-sudo systemctl enable mandeye_extra_gnss.service 
-mandeye_extra_gnss_start
-```
-
-Extra muRata UART IMU (experimental):
-```shell
-sudo systemctl enable mandeye_murata_uart_driver.service
-mandeye_murata_uart_imu_start
-```
-# Services
-List state of services:
-```shell
-mandeye_services_status
-```
+[PTP, PPS, cameras and optional services](doc/accessories.md) · [Developer build](doc/build.md) · [Bill of materials](doc/BIM.md) · [Wiring](doc/wiring/wiring.md) · [Assembly 3MF](3mf/ScannerAssembly.3mf) · [Livox cap 3MF](3mf/LivoxCap.3mf) · [Onshape design](https://cad.onshape.com/documents/a6c6019ccb399ad39d830fad/w/0440af658555626c8fea1136/e/e1bf637894052d9247ac984d) · [Assembly video](https://youtu.be/BXBbuSJMFEo)

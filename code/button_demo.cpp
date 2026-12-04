@@ -3,7 +3,6 @@
 #include <iostream>
 #include <thread>
 
-std::mutex gpioClientPtrLock;
 std::shared_ptr<mandeye::GpioClient> gpioClientPtr;
 using namespace hardware;
 bool StopScan()
@@ -26,11 +25,13 @@ bool Continous()
 	return false;
 }
 
-int main(int arc, char* argv[])
+int main()
+try
 {
+	const auto device = hardware::readDeviceConfig();
 	std::cout << "button_demo" << std::endl;
 
-	gpioClientPtr = std::make_shared<mandeye::GpioClient>(0);
+	gpioClientPtr = std::make_shared<mandeye::GpioClient>(device, false);
 	gpioClientPtr->setLed(LED::LED_GPIO_STOP_SCAN, false);
 	gpioClientPtr->setLed(LED::LED_GPIO_COPY_DATA, false);
 	gpioClientPtr->setLed(LED::LED_GPIO_CONTINOUS_SCANNING, false);
@@ -41,4 +42,9 @@ int main(int arc, char* argv[])
 	std::this_thread::sleep_for(std::chrono::milliseconds(100000));
 
 	return 0;
+}
+catch(const std::exception& e)
+{
+	std::cerr << e.what() << std::endl;
+	return 1;
 }

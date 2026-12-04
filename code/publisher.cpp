@@ -2,12 +2,13 @@
 
 namespace mandeye
 {
-Publisher::Publisher()
+Publisher::Publisher(std::shared_ptr<mandeye_utils::TimeStampProvider> provider)
 	: m_context(1)
 	, m_publisher(m_context, ZMQ_PUB)
 {
 	m_publisher.bind("tcp://*:5556");
 	m_publisher.setsockopt(ZMQ_CONFLATE, 1); // Keep only the latest task
+	SetTimeStampProvider(std::move(provider));
 	m_thread = std::thread(&Publisher::worker, this);
 }
 Publisher::~Publisher()

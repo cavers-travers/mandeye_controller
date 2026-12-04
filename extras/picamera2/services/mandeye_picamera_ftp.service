@@ -1,6 +1,6 @@
 [Unit]
 Description=Mandeye_Picamera2_FTP
-After=multi-user.target
+After=local-fs.target
 
 [Service]
 User=pi

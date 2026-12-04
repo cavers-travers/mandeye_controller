@@ -14,7 +14,7 @@ find_library(LIBSERIAL_LIBRARY
 include_directories(${LIBSERIAL_INCLUDE_DIR})
 
 add_executable(mandeye_fake_pps main.cpp)
-target_link_libraries(mandeye_fake_pps ${LIBSERIAL_LIBRARY} gpiod pthread mandeye_extra_utils)
+target_link_libraries(mandeye_fake_pps mandeye_device_config ${LIBSERIAL_LIBRARY} gpiod pthread mandeye_extra_utils)
 
 install(TARGETS mandeye_fake_pps
         RUNTIME DESTINATION /opt/mandeye/extras/)

@@ -1,5 +1,5 @@
 #include "save_data.h"
-#include "hardware_config/mandeye.h"
+#include "gpios.h"
 #include "save_laz.h"
 #include <chrono>
 #include <filesystem>
@@ -11,7 +11,8 @@
 namespace mandeye
 {
 
-std::pair<std::string, std::optional<LazStats>> savePointcloudData(LidarPointsBufferPtr buffer, const std::string& directory, int chunk)
+std::pair<std::string, std::optional<LazStats>>
+savePointcloudData(LidarPointsBufferPtr buffer, const std::string& directory, int chunk, bool beepOnLaz)
 {
 	using namespace std::chrono_literals;
 	char lidarName[256];
@@ -28,7 +29,11 @@ std::pair<std::string, std::optional<LazStats>> savePointcloudData(LidarPointsBu
 	if(saveStatus)
 	{
 		saveStatus->m_saveDurationSec2 = elapsed_seconds.count();
-		hardware::OnSavedLaz(lidarFilePath);
+		if(beepOnLaz && gpioClientPtr)
+		{
+			std::cout << "Saved LAZ file: " << lidarFilePath << std::endl;
+			gpioClientPtr->beep({50, 100, 50, 100});
+		}
 	}
 	else
 	{
@@ -50,6 +55,7 @@ void saveLidarList(const std::unordered_map<uint32_t, std::string>& lidars, cons
 	{
 		lidarStream << id << " " << sn << "\n";
 	}
+	lidarStream.close();
 	system("sync");
 	return;
 }

@@ -3,10 +3,7 @@ set(CMAKE_CXX_STANDARD 17)
 
 project (mandeye_multisensor)
 
-set(MANDEYE_HARDWARE_HEADER CACHE STRING "Mandeye hardware setting. Choose one header from 'code/hardware/mandeye-*.h")
-#add_compile_definitions(MANDEYE_HARDWARE_HEADER="${MANDEYE_HARDWARE_HEADER}")
-message(STATUS "Mandeye hardware version is : ${MANDEYE_HARDWARE_HEADER}")
-set (MANDEYE_VERSION "0.82")
+set (MANDEYE_VERSION "0.83")
 message(STATUS "Mandeye version is : ${MANDEYE_VERSION}")
 
 set(SYSTEM_ARCH "${CMAKE_SYSTEM_PROCESSOR}")
@@ -67,7 +64,7 @@ endif()
 
 # get git info
 execute_process(
-        COMMAND git rev-parse --short HEAD
+        COMMAND git rev-parse HEAD
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
         OUTPUT_VARIABLE GIT_HASH
         OUTPUT_STRIP_TRAILING_WHITESPACE
@@ -157,6 +154,8 @@ if (${MANDEYE_USE_HESAI_SDK2})
     add_compile_definitions(MANDEYE_USE_HESAI_SDK2)
 endif()
 
+add_library(mandeye_device_config STATIC code/hardware_config/device_config.cpp)
+
 add_executable(control_program code/main.cpp code/gnss.cpp code/web_page.h
         ${LIDAR_SOURCES}
         ${LIDAR_SOURCES}
@@ -166,7 +165,7 @@ add_executable(control_program code/main.cpp code/gnss.cpp code/web_page.h
 set(CMAKE_CXX_LINK_FLAGS "${CMAKE_CXX_LINK_FLAGS} -latomic " )
 
 
-target_link_libraries(control_program pthread ${LIDAR_LIBRARIES} pistache atomic laszip ${LIBSERIAL_LIBRARY} minea gpiod zmq)
+target_link_libraries(control_program mandeye_device_config pthread ${LIDAR_LIBRARIES} pistache atomic laszip ${LIBSERIAL_LIBRARY} minea gpiod zmq)
 
 if(MANDEYE_USE_TRACY)
     target_link_libraries(control_program TracyClient)
@@ -174,18 +173,18 @@ if(MANDEYE_USE_TRACY)
 endif()
 
 set_target_properties(control_program PROPERTIES
-        INSTALL_RPATH "/opt/mandeye/lib"
+        INSTALL_RPATH "/opt/mandeye;/opt/mandeye/lib"
         BUILD_WITH_INSTALL_RPATH TRUE
 )
 
 add_executable(led_demo code/led_demo.cpp code/gpios.cpp)
 set(CMAKE_CXX_LINK_FLAGS "${CMAKE_CXX_LINK_FLAGS}")
-target_link_libraries(led_demo gpiod pthread)
+target_link_libraries(led_demo mandeye_device_config gpiod pthread)
 
 
 add_executable(button_demo code/button_demo.cpp code/gpios.cpp)
 set(CMAKE_CXX_LINK_FLAGS "${CMAKE_CXX_LINK_FLAGS}")
-target_link_libraries(button_demo gpiod pthread)
+target_link_libraries(button_demo mandeye_device_config gpiod pthread)
 
 # Define install directories
 install(TARGETS control_program led_demo button_demo
@@ -208,6 +207,10 @@ add_subdirectory(extras/FakePPS)
 add_subdirectory(extras/SlavePPS)
 add_subdirectory(extras/oled_status)
 
+install(PROGRAMS packing/mandeye-activate DESTINATION /usr/sbin)
+install(PROGRAMS packing/vendor-selected DESTINATION /usr/lib/mandeye)
+install(FILES packing/services/10-mandeye-selection.conf DESTINATION /usr/lib/systemd/system/mandeye_controller.service.d)
+install(DIRECTORY packing/examples/ DESTINATION /usr/share/mandeye/examples FILES_MATCHING PATTERN "*.json")
 install(FILES packing/helpers.sh DESTINATION /opt/mandeye/)
 install(FILES packing/services/mandeye_controller.service  DESTINATION /usr/lib/systemd/system)
 
@@ -218,8 +221,16 @@ install(FILES packing/check_services.sh DESTINATION /opt/mandeye/)
 # Packaging
 set(CPACK_GENERATOR "DEB")
 set(CPACK_PACKAGE_NAME "mandeye-multisensor")
-set(CPACK_PACKAGE_VERSION "${MANDEYE_VERSION}-${GIT_HASH}-${MANDEYE_HARDWARE_HEADER}-${SYSTEM_ARCH}")
+execute_process(COMMAND git show -s --format=%ct HEAD WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        OUTPUT_VARIABLE COMMIT_TIME OUTPUT_STRIP_TRAILING_WHITESPACE)
+string(SUBSTRING "${GIT_HASH}" 0 12 PACKAGE_HASH)
+set(CPACK_PACKAGE_VERSION "${MANDEYE_VERSION}+git${COMMIT_TIME}.${PACKAGE_HASH}")
 set(CPACK_PACKAGE_CONTACT "Michał Pełka <michalpelka@gmail.com>")
-set(CPACK_DEBIAN_PACKAGE_DEPENDS "rapidjson-dev,libserial-dev, libgpiod-dev, libzmq3-dev")
-set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA "${CMAKE_CURRENT_SOURCE_DIR}/packing/postinst/postinst")
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "systemd, python3, util-linux")
+set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "linuxptp")
+set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA
+        "${CMAKE_CURRENT_SOURCE_DIR}/packing/postinst/preinst"
+        "${CMAKE_CURRENT_SOURCE_DIR}/packing/postinst/postinst"
+        "${CMAKE_CURRENT_SOURCE_DIR}/packing/postinst/postrm")
 include(CPack)

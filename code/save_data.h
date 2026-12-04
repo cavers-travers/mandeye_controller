@@ -8,7 +8,8 @@
 
 namespace mandeye
 {
-std::pair<std::string, std::optional<LazStats>> savePointcloudData(LidarPointsBufferPtr buffer, const std::string& directory, int chunk);
+std::pair<std::string, std::optional<LazStats>>
+savePointcloudData(LidarPointsBufferPtr buffer, const std::string& directory, int chunk, bool beepOnLaz);
 void saveLidarList(const std::unordered_map<uint32_t, std::string>& lidars, const std::string& directory, int chunk);
 void saveImuData(LidarIMUBufferPtr buffer, const std::string& directory, int chunk);
 void saveGnssData(std::deque<std::string>& buffer, const std::string& directory, int chunk);

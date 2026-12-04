@@ -1,6 +1,6 @@
 [Unit]
 Description=Mandeye_libcamera
-After=multi-user.target
+After=local-fs.target
 
 [Service]
 User=pi
@@ -12,4 +12,3 @@ Restart=always
 
 [Install]
 WantedBy=multi-user.target
-

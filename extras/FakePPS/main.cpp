@@ -4,15 +4,12 @@
 #include <chrono>
 #include <cmath>
 #include <gpiod.h>
-#include <gpios.h>
-#include <hardware_config/mandeye.h>
+#include <hardware_config/device_config.h>
 #include <iostream>
 #include <sched.h>
 #include <stdio.h>
 #include <sys/mman.h>
 #include <thread>
-
-#include "hardware_config/mandeye.h"
 
 struct JitterStats
 {
@@ -108,35 +105,33 @@ NMEA::timestamp GetTimestampFromSec(time_t secsElapsed)
 } // namespace NMEA
 
 std::atomic<bool> stop{false};
-void oneSecondThread()
+void sendPulses(const hardware::DeviceConfig& device)
 {
 	// setup serial port
 	std::vector<std::unique_ptr<LibSerial::SerialPort>> serialPorts;
 	std::vector<gpiod_line*> syncOutsLines;
 
-	const auto portsNames = hardware::GetLidarSyncPorts();
-	for(const auto& portName : portsNames)
+	for(const auto& output : device.fakePps)
 	{
-		std::cout << "opening port " << portName << std::endl;
+		std::cout << "opening port " << output.uart << std::endl;
 		std::unique_ptr<LibSerial::SerialPort> serialPort = std::make_unique<LibSerial::SerialPort>();
-		serialPort->Open(portName, std::ios_base::out);
+		serialPort->Open(output.uart, std::ios_base::out);
 		serialPort->SetBaudRate(LibSerial::BaudRate::BAUD_9600);
 		serialPorts.emplace_back(std::move(serialPort));
 	}
-	const auto ouputs = hardware::GetLidarSyncGPIO();
-	const auto& chipPath = hardware::GetGPIOChip();
+	const auto& chipPath = device.gpiochip;
 	std::cout << "Opening GPIO chip " << chipPath << std::endl;
 
-	gpiod_chip* chip = gpiod_chip_open(chipPath);
+	gpiod_chip* chip = gpiod_chip_open(chipPath.c_str());
 	if(chip == nullptr)
 	{
 		std::cerr << "Error: Unable to open GPIO chip." << std::endl;
 		std::abort();
 	}
 
-	for(const auto& pin : ouputs)
+	for(const auto& output : device.fakePps)
 	{
-		auto line = gpiod_chip_get_line(chip, pin);
+		auto line = gpiod_chip_get_line(chip, output.gpio);
 		if(line == nullptr)
 		{
 			std::cerr << "Error: Unable to open GPIO line." << std::endl;
@@ -221,8 +216,12 @@ void oneSecondThread()
 	}
 	gpiod_chip_close(chip);
 }
-int main(int arc, char* argv[])
+int main()
+try
 {
+	const auto device = hardware::readDeviceConfig();
+	if(device.fakePps.empty())
+		throw std::runtime_error(device.path + ": /fake_pps: no outputs configured");
 	// Set realtime scheduling
 	struct sched_param param;
 	param.sched_priority = 99; // highest priority
@@ -239,11 +238,11 @@ int main(int arc, char* argv[])
 
 	std::cout << "fake pps" << std::endl;
 
-	std::thread t1(oneSecondThread);
-	while(!stop)
-	{
-		std::this_thread::sleep_for(std::chrono::milliseconds(1000));
-	}
-	t1.join();
+	sendPulses(device);
 	return 0;
+}
+catch(const std::exception& e)
+{
+	std::cerr << e.what() << std::endl;
+	return 1;
 }

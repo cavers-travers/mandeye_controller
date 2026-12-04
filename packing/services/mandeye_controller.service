@@ -1,6 +1,7 @@
 [Unit]
 Description=Mandeye
-After=multi-user.target
+After=local-fs.target network-online.target
+Wants=network-online.target
 
 [Service]
 #Environment=MANDEYE_LIDAR_SDK=SICK

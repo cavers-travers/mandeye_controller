@@ -4,6 +4,15 @@
 namespace mandeye
 {
 
+ButterLidar::~ButterLidar()
+{
+	isDone = true;
+	if(m_watchThread.joinable())
+	{
+		m_watchThread.join();
+	}
+}
+
 nlohmann::json ButterLidar::produceStatus()
 {
 	nlohmann::json data;
@@ -78,7 +87,7 @@ void ButterLidar::DataThreadFunction()
 		if(m_bufferIMUPtr)
 		{
 			// Simulate adding IMU data to the buffer
-			LidarIMU imuData;
+			LidarIMU imuData{};
 			imuData.gyro_x = 0.01f; // Example data
 			imuData.gyro_y = 0.02f;
 			imuData.gyro_z = 0.03f;
@@ -86,6 +95,7 @@ void ButterLidar::DataThreadFunction()
 			imuData.acc_y = 0.2f;
 			imuData.acc_z = 0.3f;
 			imuData.timestamp = 1234567890; // Example timestamp
+			imuData.epoch_time = imuData.timestamp;
 			m_bufferIMUPtr->push_back(imuData);
 		}
 		m_recivedPointMessages.fetch_add(1); // Increment the counter for received point messages

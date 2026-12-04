@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+
+# During preinst error unwind dpkg next invokes the *old* postinst.
+# The historical Bookworm package enabled the vendor unit for every argument,
+# even abort-upgrade. Limit this one-call adapter to that exact script.
+[ "$1" = abort-upgrade ] || exit 0
+old=$(dpkg-query --control-path mandeye-multisensor postinst 2>/dev/null) || exit 0
+digest=$(sha256sum "$old")
+[ "${digest%% *}" = d5b5657277c18394e458aed777e01ca474007043a9884a8ff9634c5a0e4bf4a4 ] || exit 0
+cp -p "$old" "$old.mandeye-before-unwind"
+wrapper=$(mktemp "$old.XXXXXX")
+trap 'rm -f "$wrapper"' EXIT
+cat > "$wrapper" <<'WRAPPER'
+#!/bin/sh
+set -e
+mv -f "$0.mandeye-before-unwind" "$0"
+[ "$1" != abort-upgrade ] || exit 0
+exec "$0" "$@"
+WRAPPER
+chmod 0755 "$wrapper"
+mv -f "$wrapper" "$old"

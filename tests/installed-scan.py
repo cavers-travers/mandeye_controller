@@ -1,0 +1,161 @@
+"""Exercise the installed package in a disposable, idle Bookworm test system."""
+
+import copy
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+from urllib.error import URLError
+from urllib.request import urlopen
+
+import laspy
+
+
+PROGRAM = "/opt/mandeye/control_program"
+EXAMPLES = Path("/usr/share/mandeye/examples")
+DEVICE = Path("/etc/mandeye/device.json")
+PANEL = "http://127.0.0.1:8003"
+
+
+def validate(path, error_field=None):
+    result = subprocess.run(
+        [PROGRAM, "--validate-config", str(path)], capture_output=True, text=True
+    )
+    if error_field is None:
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode != 0, f"accepted invalid {error_field}"
+        assert error_field in result.stderr, result.stderr
+
+
+def verify_configs(directory):
+    expected = {"rpi4", "rpi5", "pro-cm4-bookworm", "cm5-direct"}
+    assert {path.stem for path in EXAMPLES.glob("*.json")} == expected
+    for name in sorted(expected):
+        path = EXAMPLES / f"{name}.json"
+        validate(path)
+        doc = json.loads(path.read_text())
+        assert doc["operation"]["stop_presses"] == (3 if name in {"rpi4", "pro-cm4-bookworm"} else 1)
+
+    cave = json.loads((EXAMPLES / "pro-cm4-bookworm.json").read_text())
+    cave["name"] = "CaveTronic"
+    cave["gnss"] = None
+    cave["operation"]["benchmark_usb"] = True
+    assert cave["leds"] == dict(stationary=20, write=16, continuous=21, buzzer=24)
+    assert cave["buttons"] == dict(stationary=dict(gpio=25, pull="down"), continuous=dict(gpio=8, pull="down"))
+    assert cave["fake_pps"] == [dict(gpio=3, uart="/dev/ttyAMA2"), dict(gpio=2, uart="/dev/ttyAMA5")]
+    path = directory / "candidate.json"
+    path.write_text(json.dumps(cave))
+    validate(path)
+    for field in ("benchmark_usb", "buzzer", "uart"):
+        invalid = copy.deepcopy(cave)
+        if field == "benchmark_usb":
+            invalid["operation"][field] = "true"
+        elif field == "buzzer":
+            invalid["leds"][field] = invalid["leds"]["write"]
+        else:
+            del invalid["fake_pps"][0][field]
+        path.write_text(json.dumps(invalid))
+        validate(path, field)
+    print("Validated four installed examples, CaveTronic wiring, and three invalid configurations.", flush=True)
+    return cave
+
+
+def request(path):
+    with urlopen(PANEL + path, timeout=3) as response:
+        return response.read()
+
+
+def wait_for_state(controller, wanted, timeout=35):
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        assert controller.poll() is None, f"controller exited with {controller.returncode}"
+        try:
+            last = json.loads(request("/json/status"))
+        except URLError:
+            time.sleep(0.1)
+            continue
+        if last["state"] == wanted:
+            return last
+        time.sleep(0.1)
+    raise AssertionError(f"waiting for {wanted}, last status {last}")
+
+
+def finish_scan(controller, repo, config):
+    # Collect samples for the final partial chunk, then use the same endpoint as Stop Record.
+    time.sleep(1)
+    request("/trig/stop_bag")
+    status = wait_for_state(controller, "IDLE")
+    assert status["device_config"] == config and status["device_config_path"] == str(DEVICE)
+    assert status["lidar_sdk"] == "BUTTER_LIDAR"
+    git_sha = os.environ.get("GITHUB_SHA")
+    if git_sha:
+        assert len(status["hash"]) >= 7 and git_sha.startswith(status["hash"]), status["hash"]
+    final_file = Path(status["lastLazStatus"]["filename"])
+    assert final_file.parent.parent == repo and final_file.parent.match("continousScanning_[0-9][0-9][0-9][0-9]")
+    assert final_file == max(final_file.parent.glob("lidar*.laz"))
+    chunk = final_file.stem.removeprefix("lidar")
+    cloud = laspy.read(final_file)
+    assert cloud.header.are_points_compressed
+    assert len(cloud.points) == status["lastLazStatus"]["points_count"] > 0
+    assert all(abs(values - expected).max() < 0.0002 for values, expected in zip((cloud.x, cloud.y, cloud.z), (1, 2, 3)))
+    imu = (final_file.parent / f"imu{chunk}.csv").read_text().splitlines()
+    assert imu[0].split()[:4] == ["timestamp", "gyroX", "gyroY", "gyroZ"]
+    assert len(imu) > 1
+    for row in imu[1:]:
+        timestamp, *axes, sensor, epoch = row.split()
+        assert int(timestamp) > 0 and list(map(float, axes)) == [.01, .02, .03, .1, .2, .3]
+        assert int(sensor) == 0 and int(epoch) > 0
+    saved = json.loads((final_file.parent / f"status{chunk}.json").read_text())
+    assert saved["state"] == "STOPPING" and saved["hash"] == status["hash"]
+    assert saved["lastLazStatus"] == status["lastLazStatus"]
+    print(f"{final_file.name}: {len(cloud.points)} points, {len(imu)-1} IMU rows, final status {saved['state']}", flush=True)
+    return final_file
+
+
+def scan(repo, config, usb):
+    env = dict(os.environ, MANDEYE_REPO=str(repo), MANDEYE_GPIO_SIM="1", MANDEYE_DISABLE_BUZZER="1",
+               MANDEYE_LIDAR_SDK="LIVOX_SDK2" if usb else "BUTTER_LIDAR")
+    acquisition = {"picamera": {"resolution": [640, 480]}, "operation": {"autostart_recording": False}}
+    if usb:
+        acquisition["lidar_sdk"] = "BUTTER_LIDAR"
+    repo.mkdir()
+    (repo / "mandeye_config.json").write_text(json.dumps(acquisition))
+    with tempfile.TemporaryFile(mode="w+") as log:
+        proc = subprocess.Popen([PROGRAM], stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, env=env)
+        try:
+            wait_for_state(proc, "SCANNING")
+            assert b"Start Record" in request("/")
+            first = finish_scan(proc, repo, config)
+            # Original CM5 policy re-entered SCANNING on the very next IDLE iteration.
+            for _ in range(10):
+                time.sleep(.15)
+                assert json.loads(request("/json/status"))["state"] == "IDLE"
+            request("/trig/start_bag")
+            wait_for_state(proc, "SCANNING")
+            assert finish_scan(proc, repo, config) != first
+            proc.communicate(input=b"q\n", timeout=12)
+            assert proc.returncode == 0
+        except BaseException:
+            proc.kill()
+            proc.wait()
+            log.seek(0)
+            print(log.read()[-6000:], flush=True)
+            raise
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        cave = verify_configs(directory)
+        cave["operation"]["autostart_recording"] = True
+        with DEVICE.open("x") as active:  # Refuse to overwrite any operator configuration.
+            json.dump(cave, active)
+        try:
+            scan(directory / "usb-sdk", cave, usb=True)
+            scan(directory / "environment-sdk", cave, usb=False)
+        finally:
+            DEVICE.unlink()

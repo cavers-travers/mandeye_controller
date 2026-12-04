@@ -25,14 +25,3 @@ install(TARGETS mandeye_libcamera
 
 install(FILES services/mandeye_libcamera_cam0.service  DESTINATION /usr/lib/systemd/system)
 install(FILES services/mandeye_libcamera_cam1.service  DESTINATION /usr/lib/systemd/system)
-
-
-# Packaging
-set(CPACK_GENERATOR "DEB")
-set(CPACK_PACKAGE_NAME "mandeye-extras-libcamera")
-set(MANDEYE_VERSION "1.0.0")
-set(CPACK_PACKAGE_VERSION "${MANDEYE_VERSION}-${GIT_HASH}-${MANDEYE_HARDWARE_HEADER}-${SYSTEM_ARCH}")
-set(CPACK_PACKAGE_CONTACT "Michał Pełka <michalpelka@gmail.com>")
-set(CPACK_DEBIAN_PACKAGE_DEPENDS "rapidjson-dev,libserial-dev, libgpiod-dev, libzmq3-dev, opencv4.5, libpistache-dev, libcamera-dev, libjpeg-dev")
-set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA "${CMAKE_CURRENT_SOURCE_DIR}/services/postinst")
-include(CPack)

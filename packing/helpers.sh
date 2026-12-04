@@ -1,9 +1,16 @@
 #!/bin/sh
 # Helpers for Mandeye systemctl services and GPIO
-alias mandeye_start="sudo systemctl start mandeye_controller.service"
-alias mandeye_stop="sudo systemctl stop mandeye_controller.service"
-alias mandeye_status="sudo systemctl status mandeye_controller.service"
-alias mandeye_log="journalctl -u mandeye.service"
+mandeye_controller_unit() {
+    if [ -r /etc/mandeye/controller-unit ]; then
+        cat /etc/mandeye/controller-unit
+    else
+        printf '%s\n' mandeye_controller.service
+    fi
+}
+mandeye_start() { sudo systemctl start -- "$(mandeye_controller_unit)"; }
+mandeye_stop() { sudo systemctl stop -- "$(mandeye_controller_unit)"; }
+mandeye_status() { sudo systemctl status -- "$(mandeye_controller_unit)"; }
+mandeye_log() { journalctl -u "$(mandeye_controller_unit)"; }
 alias mandeye_fakepps_start="sudo systemctl start mandeye_fake_pps.service"
 alias mandeye_fakepps_stop="sudo systemctl stop mandeye_fake_pps.service"
 alias mandeye_fakepps_status="sudo systemctl status mandeye_fake_pps.service"
@@ -12,8 +19,6 @@ alias mandeye_slavepps_start="sudo systemctl start mandeye_slave_pps.service"
 alias mandeye_slavepps_stop="sudo systemctl stop mandeye_slave_pps.service"
 alias mandeye_slavepps_status="sudo systemctl status mandeye_slave_pps.service"
 alias mandeye_slavepps_log="journalctl -u mandeye_slave_pps.service"
-alias GPIO_BUZZER_ON="raspi-gpio set 24 op && raspi-gpio set 24 dh"
-alias GPIO_BUZZER_OFF="raspi-gpio set 24 dl"
 alias mandeye_test="curl 127.0.0.1:8003/json/status --silent"
 alias mandeye_gnss_satellites="mandeye_test | grep satellites_tracked"
 

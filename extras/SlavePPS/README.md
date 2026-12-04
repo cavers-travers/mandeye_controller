@@ -11,9 +11,9 @@ Synchronises system clock on a slave Raspberry Pi using a GPS NMEA stream and a 
 
 ## Requirements
 
-- `linuxpps-tools` / kernel PPS support (`pps-gpio` or `pps-ldisc` overlay enabled)
+- `pps-tools` / kernel PPS support (`pps-gpio` or `pps-ldisc` overlay enabled)
 - `minmea` library
-- Binary installed at `/opt/mandeye/extras/mandeye_slave_pps`
+- Binary installed at `/opt/mandeye/extras/slave_pps`
 - Must run as **root** (required for `clock_settime`)
 
 ## Raspberry Pi setup
@@ -36,39 +36,23 @@ ls /dev/ttyAMA0   # NMEA input
 ls /dev/pps0      # PPS device
 ```
 
-### 3. Install and start the service
+### 3. Select the input
 
-```bash
-sudo cp services/mandeye_slave_pps.service /usr/lib/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable mandeye_slave_pps
-sudo systemctl start  mandeye_slave_pps
+Edit the `slave_pps` field in `/etc/mandeye/device.json`. All packaged examples ship with `null`. For an external source sending at 9600 baud, an example input is:
+
+```json
+"slave_pps": { "uart": "/dev/ttyAMA0", "baud": 9600, "device": "/dev/pps0" }
 ```
 
-### 4. Check status
+Check the actual UART and PPS device on this Pi. An input that steers the Pi clock is separate from the `fake_pps` pulse/UART outputs driving the lidars. Select one time discipline on this Pi and coordinate any NTP or PTP adjustment before enabling the service.
 
 ```bash
-sudo systemctl status mandeye_slave_pps
-sudo journalctl -fu mandeye_slave_pps
+/opt/mandeye/control_program --validate-config
+sudo systemctl enable --now mandeye_slave_pps.service
+systemctl status mandeye_slave_pps.service
+journalctl -b -u mandeye_slave_pps.service
 ```
 
-## Configuration
+### Upgrade an installation with local overrides
 
-All settings are via environment variables. Override defaults by creating a drop-in:
-
-```bash
-sudo mkdir -p /etc/systemd/system/mandeye_slave_pps.service.d/
-sudo tee /etc/systemd/system/mandeye_slave_pps.service.d/override.conf <<EOF
-[Service]
-Environment="SLAVE_PPS_UART_PORT=/dev/ttyS0"
-Environment="SLAVE_PPS_UART_BAUD_RATE=115200"
-Environment="SLAVE_PPS_DEVICE=/dev/pps1"
-EOF
-sudo systemctl daemon-reload && sudo systemctl restart mandeye_slave_pps
-```
-
-| Variable                  | Default         | Description              |
-|---------------------------|-----------------|--------------------------|
-| `SLAVE_PPS_UART_PORT`     | `/dev/ttyAMA0`  | UART device for NMEA     |
-| `SLAVE_PPS_UART_BAUD_RATE`| `9600`          | Baud rate                |
-| `SLAVE_PPS_DEVICE`        | `/dev/pps0`     | PPS character device     |
+Inspect `systemctl cat mandeye_slave_pps.service`. Existing `SLAVE_PPS_UART_PORT`, `SLAVE_PPS_UART_BAUD_RATE` and `SLAVE_PPS_DEVICE` environment overrides retain precedence for their fields. Preserve them on the first upgrade. To consolidate later, copy the effective values into `slave_pps`, check the wiring, then remove only the corresponding local environment lines, reload systemd and restart SlavePPS.
