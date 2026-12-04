@@ -1,4 +1,5 @@
 #include "save_laz.h"
+#include <fstream>
 #include <iostream>
 #include <laszip/laszip_api.h>
 #include <tracy/Tracy.hpp>
@@ -52,12 +53,21 @@ std::optional<mandeye::LazStats> mandeye::saveLaz(const std::string& filename, L
 
 	std::cout << "processing: " << filename << "points " << buffer->size() << std::endl;
 
+	std::ofstream stream(filename, std::ios::binary);
+	if(!stream)
+	{
+		std::cerr << "Cannot open LAZ file " << filename << std::endl;
+		return nullopt;
+	}
+
 	laszip_POINTER laszip_writer;
 	if(laszip_create(&laszip_writer))
 	{
 		fprintf(stderr, "DLL ERROR: creating laszip writer\n");
 		return nullopt;
 	}
+
+	std::unique_ptr<void, decltype(&laszip_destroy)> writer(laszip_writer, laszip_destroy);
 
 	// get a pointer to the header of the writer so we can populate it
 
@@ -116,11 +126,13 @@ std::optional<mandeye::LazStats> mandeye::saveLaz(const std::string& filename, L
 	// open the writer
 	laszip_BOOL compress = (strstr(filename.c_str(), ".laz") != 0);
 	const auto start = std::chrono::high_resolution_clock::now();
-	if(laszip_open_writer(laszip_writer, filename.c_str(), compress))
+	if(laszip_open_writer_stream(laszip_writer, stream, compress, false))
 	{
 		fprintf(stderr, "DLL ERROR: opening laszip writer for '%s'\n", filename.c_str());
 		return nullopt;
 	}
+
+	std::unique_ptr<void, decltype(&laszip_close_writer)> openWriter(laszip_writer, laszip_close_writer);
 
 	fprintf(stderr, "writing file '%s' %scompressed\n", filename.c_str(), (compress ? "" : "un"));
 
@@ -175,15 +187,21 @@ std::optional<mandeye::LazStats> mandeye::saveLaz(const std::string& filename, L
 	stats.m_pointsCount = p_count;
 	// close the writer
 
-	if(laszip_close_writer(laszip_writer))
+	if(laszip_close_writer(openWriter.release()))
 	{
 		fprintf(stderr, "DLL ERROR: closing laszip writer\n");
 		return nullopt;
 	}
 
-	// destroy the writer
+	// LASzip leaves the supplied stream open. Check its final buffered write and close.
+	stream.close();
+	if(!stream)
+	{
+		std::cerr << "Error closing LAZ file " << filename << std::endl;
+		return nullopt;
+	}
 
-	if(laszip_destroy(laszip_writer))
+	if(laszip_destroy(writer.release()))
 	{
 		fprintf(stderr, "DLL ERROR: destroying laszip writer\n");
 		return nullopt;
@@ -195,12 +213,9 @@ std::optional<mandeye::LazStats> mandeye::saveLaz(const std::string& filename, L
 	const std::chrono::duration<float> elapsed_seconds = end - start;
 	stats.m_saveDurationSec1 = elapsed_seconds.count();
 
-	if(std::filesystem::exists(filename))
-	{
-		std::uintmax_t size = std::filesystem::file_size(filename);
-		stats.m_sizeMb = static_cast<float>(size) / (1024 * 1024);
-		TracyPlot("laz_file_size_mb", (double)stats.m_sizeMb);
-	}
+	std::uintmax_t size = std::filesystem::file_size(filename);
+	stats.m_sizeMb = static_cast<float>(size) / (1024 * 1024);
+	TracyPlot("laz_file_size_mb", (double)stats.m_sizeMb);
 	TracyPlot("laz_save_duration_sec", (double)stats.m_saveDurationSec1);
 
 	return stats;

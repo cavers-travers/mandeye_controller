@@ -40,9 +40,6 @@ check_stopped() {
 check_stopped "$selected"
 if [ "$selected" != "$vendor" ]; then
     canonical=$(systemctl show --property=Id --value "$selected")
-    if [ "$canonical" = "$vendor" ]; then
-        echo "$selected is an alias of $vendor. Remove /etc/mandeye/controller-unit to use the vendor service." >&2
-        exit 1
-    fi
-    check_stopped "$vendor"
+    vendor_id=$(systemctl show --property=Id --value "$vendor")
+    if [ "$canonical" != "$vendor_id" ]; then check_stopped "$vendor"; fi
 fi

@@ -8,7 +8,7 @@ import time
 import shutil
 import threading
 
-CONFIG_PATH_USB = "/media/usb/mandeye_config.json"
+CONFIG_PATH_USB = os.path.join(os.environ.get("MANDEYE_REPO", "/media/usb"), "mandeye_config.json")
 CONFIG_PATH_TMP = "/tmp/camera/mandeye_config.json"
 
 received_lock = threading.Lock()
@@ -52,7 +52,7 @@ def create_default_config(file_path):
     
     for control, info in controls.items():
         assert(len(info)==3)
-        if type(info[0]) in supported_types or type(info[1]) in supported_types and contol not in Blacklisted:
+        if control not in Blacklisted and (type(info[0]) in supported_types or type(info[1]) in supported_types):
             data['picamera'][control]=info[2]
             data['picamera_notes'][control]={"min":info[0],"max":info[1], "def":info[2], "type": str(type(info[0])) }
     

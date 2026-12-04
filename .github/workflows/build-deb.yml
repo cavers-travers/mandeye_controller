@@ -24,8 +24,14 @@ jobs:
     uses: ./.github/workflows/comment-deb.yml
 
   build:
+    # On a same-repo PR clear the old link before allowing a new upload.
+    # Fork/manual builds skip the writer and still produce a signed-in download.
+    needs: building
     name: Build and test .deb
-    if: github.event.action != 'edited' || github.event.changes.base != null
+    if: >-
+      !cancelled() &&
+      (needs.building.result == 'success' || needs.building.result == 'skipped') &&
+      (github.event.action != 'edited' || github.event.changes.base != null)
     runs-on: ubuntu-24.04-arm
     permissions:
       contents: read
@@ -39,9 +45,14 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - name: Test package comment selection
-        run: node --test .github/tests/*.test.cjs
+      - name: Test package publication, storage and activation
+        run: |
+          node --test .github/tests/*.test.cjs
+          python3 tests/package/test-storage.py
+          python3 tests/package/test-activation.py
 
+      # Fixed historical migration fixture. The field package itself always
+      # builds from this repository's checkout and event revision.
       - name: Get the previous Pro CM4 package
         id: legacy
         env:
@@ -70,7 +81,8 @@ jobs:
       - name: Build on Raspberry Pi OS Bookworm ARM64 libraries
         run: |
           docker run --rm -v "$GITHUB_WORKSPACE:/src" -w /src -v "$RUNNER_TEMP/packages:/packages" \
-            -e PACKAGE -e GITHUB_SHA -e LEGACY_SHA debian:bookworm bash .github/ci/build-deb.sh
+            -e PACKAGE -e GITHUB_SHA -e GITHUB_RUN_ID -e GITHUB_RUN_ATTEMPT -e LEGACY_SHA \
+            debian:bookworm bash .github/ci/build-deb.sh
 
       - name: Test installed scanner on clean Bookworm
         run: |
@@ -96,22 +108,18 @@ jobs:
         env:
           ARTIFACT_DIGEST: ${{ steps.upload.outputs.artifact-digest }}
           PACKAGE_URL: ${{ steps.upload.outputs.artifact-url }}
-        run: |
-          cd "$RUNNER_TEMP/packages"
-          digest=$(sha256sum "$PACKAGE" | cut -d' ' -f1)
-          test "$digest" = "${ARTIFACT_DIGEST#sha256:}"
-          printf '[Download %s](%s) (sign in to GitHub)\n\nSHA-256: `%s`\n' \
-            "$PACKAGE" "$PACKAGE_URL" "$digest" >> "$GITHUB_STEP_SUMMARY"
+        run: bash .github/ci/package-summary.sh
 
   result:
-    needs: build
+    needs: [building, build]
     if: >-
-      always() && needs.build.result != 'skipped' && github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.id == github.event.repository.id
+      always() && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      (github.event.action != 'edited' || github.event.changes.base != null)
     permissions:
       contents: read
       actions: read
       pull-requests: write
     uses: ./.github/workflows/comment-deb.yml
     with:
-      build_result: ${{ needs.build.result }}
+      build_result: ${{ cancelled() && 'cancelled' || needs.building.result == 'failure' && 'failure' || needs.build.result }}

@@ -46,6 +46,17 @@ def check_startup_errors(device):
         DEVICE.unlink()
 
 
+def check_optional_gpio(device, path):
+    config = device | {"leds": dict.fromkeys(device["leds"]), "buttons": dict.fromkeys(device["buttons"])}
+    path.write_text(json.dumps(config))
+    assert run([PROGRAMS[0], "--validate-config", path]) == config
+    for field in ("leds", "buttons"):
+        del config[field]["stationary"]
+        path.write_text(json.dumps(config))
+        run([PROGRAMS[0], "--validate-config", path], error=f"/{field}/stationary: missing required field")
+        config[field]["stationary"] = None
+
+
 def check_slave_pps(device, path):
     cmd = [SLAVE, "--validate-config", path]
     path.write_text(json.dumps(device))
@@ -78,5 +89,7 @@ if __name__ == "__main__":
     device = json.loads(EXAMPLE.read_text())
     check_startup_errors(device)
     with tempfile.TemporaryDirectory() as tmp:
-        check_slave_pps(device, Path(tmp) / "device.json")
+        path = Path(tmp) / "device.json"
+        check_optional_gpio(device, path)
+        check_slave_pps(device, path)
     print("All five consumers rejected an invalid device before I/O; SlavePPS overrides passed.")

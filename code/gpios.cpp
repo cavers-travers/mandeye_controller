@@ -28,7 +28,7 @@ GpioClient::GpioClient(const DeviceConfig& device, bool sim)
 {
 	// Closing the chip also releases its lines if a later request fails.
 	std::unique_ptr<gpiod_chip, decltype(&gpiod_chip_close)> chip(nullptr, gpiod_chip_close);
-	if(!sim)
+	if(!sim && (!device.leds.empty() || !device.buttons.empty()))
 	{
 		std::cout << "Opening GPIO chip " << device.gpiochip << std::endl;
 		chip.reset(gpiod_chip_open(device.gpiochip.c_str()));
@@ -38,11 +38,12 @@ GpioClient::GpioClient(const DeviceConfig& device, bool sim)
 	auto lineError = [&](const std::string& role, int gpio) {
 		return std::runtime_error(device.gpiochip + " GPIO " + std::to_string(gpio) + " (" + role + "): " + std::strerror(errno));
 	};
-	for(const auto& [id, name] : LedToName)
+	for(const auto& [id, pin] : device.leds)
 	{
+		const auto& name = LedToName.at(id);
 		auto& led = m_ledGpio[id];
 		led.m_name = name;
-		led.m_pin = device.leds.at(id);
+		led.m_pin = pin;
 		if(chip)
 		{
 			led.m_line = gpiod_chip_get_line(chip.get(), led.m_pin);
@@ -50,12 +51,13 @@ GpioClient::GpioClient(const DeviceConfig& device, bool sim)
 				throw lineError(name, led.m_pin);
 		}
 	}
-	for(const auto& [id, name] : ButtonToName)
+	for(const auto& [id, wiring] : device.buttons)
 	{
+		const auto& name = ButtonToName.at(id);
 		auto& button = m_buttons[id];
 		button.m_name = name;
-		button.m_pin = device.buttons.at(id).gpio;
-		button.m_pullMode = device.buttons.at(id).pull;
+		button.m_pin = wiring.gpio;
+		button.m_pullMode = wiring.pull;
 		if(chip)
 		{
 			int flags = GPIOD_LINE_REQUEST_FLAG_BIAS_DISABLE;
@@ -142,14 +144,11 @@ nlohmann::json GpioClient::produceStatus()
 	std::lock_guard<std::mutex> lck{m_lock};
 	for(const auto& [ledid, ledname] : LedToName)
 	{
-		try
-		{
-			data["leds"][ledname] = m_ledGpio.at(ledid).m_state;
-		}
-		catch(const std::out_of_range& ex)
-		{
+		auto it = m_ledGpio.find(ledid);
+		if(it != m_ledGpio.end())
+			data["leds"][ledname] = it->second.m_state;
+		else
 			data["leds"][ledname] = "NA";
-		}
 	}
 
 	for(const auto& [buttonid, buttonname] : ButtonToName)
@@ -170,8 +169,9 @@ nlohmann::json GpioClient::produceStatus()
 
 void GpioClient::setLed(LED led, bool state)
 {
-	assert(m_ledGpio.find(led) != m_ledGpio.end());
-	setLed(m_ledGpio[led], state);
+	const auto it = m_ledGpio.find(led);
+	if(it != m_ledGpio.end())
+		setLed(it->second, state);
 }
 
 void GpioClient::setLed(LedData& led, bool state)
@@ -189,22 +189,17 @@ void GpioClient::addButtonCallback(hardware::BUTTON btn, const std::string& call
 	std::lock_guard<std::mutex> lck{m_lock};
 	auto it = m_buttons.find(btn);
 
-	if(it == m_buttons.end())
-	{
-		std::cerr << "No button with id " << (int)btn << std::endl;
-		return;
-	}
-	it->second.m_callbacks[callbackName] = callback;
+	if(it != m_buttons.end())
+		it->second.m_callbacks[callbackName] = callback;
 }
 
 void GpioClient::beep(const std::vector<int>& durations)
 {
-	//std::lock_guard<std::mutex> lck{m_lock};
-
-	if(!m_useSimulatedGPIO)
+	const auto buzzer = m_ledGpio.find(LED::BUZZER);
+	if(!m_useSimulatedGPIO && buzzer != m_ledGpio.end())
 	{
 		bool isOn = false;
-		auto& buzzerGpio = m_ledGpio[LED::BUZZER];
+		auto& buzzerGpio = buzzer->second;
 		for(auto& duration : durations)
 		{
 			const auto sleepDuration = std::chrono::milliseconds(duration);

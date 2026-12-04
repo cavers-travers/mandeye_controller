@@ -1,0 +1,74 @@
+#!/usr/bin/python3 -I
+"""Check the controller's actual recording directory as its service identity."""
+import json
+import os
+from pathlib import Path
+import pwd
+import stat
+import subprocess
+import sys
+import tempfile
+
+
+SYS = Path('/sys')
+
+
+def disks_for_block(block, sysfs=SYS):
+    block = block.resolve(strict=True)
+    if (block / 'partition').exists():
+        block = block.parent
+    slaves = list((block / 'slaves').iterdir())
+    if slaves:
+        return set().union(*(disks_for_block(slave, sysfs) for slave in slaves))
+    if block.is_relative_to(sysfs / 'devices/virtual'):
+        raise ValueError(f'{block.name}: cannot identify a physical backing disk')
+    return {(block / 'dev').read_text().strip()}
+
+
+def mount_for(path):
+    return json.loads(subprocess.check_output([
+        '/usr/bin/findmnt', '--json', '--target', str(path), '--output', 'SOURCE,TARGET,FSTYPE,MAJ:MIN'
+    ], text=True))['filesystems'][0]
+
+
+def disks_for_mount(mount):
+    device = SYS / 'dev/block' / mount['maj:min']
+    if device.exists():
+        return disks_for_block(device)
+    # FUSE NTFS and btrfs expose an anonymous filesystem device number. Use
+    # the kernel's mount source (without its optional subvolume suffix).
+    if mount['fstype'] in ('fuseblk', 'btrfs'):
+        source = Path(mount['source'].split('[', 1)[0]).stat()
+        if stat.S_ISBLK(source.st_mode):
+            number = f'{os.major(source.st_rdev)}:{os.minor(source.st_rdev)}'
+            if mount['fstype'] == 'fuseblk':
+                return disks_for_block(SYS / 'dev/block' / number)
+            for filesystem in (SYS / 'fs/btrfs').glob('*/devices'):
+                members = list(filesystem.iterdir())
+                if any((member / 'dev').read_text().strip() == number for member in members):
+                    return set().union(*(disks_for_block(member) for member in members))
+    raise ValueError(f"{mount['source']} ({mount['fstype']}): cannot identify a physical backing disk")
+
+
+def check(directory):
+    repo = Path(directory)
+    if not repo.is_absolute() or not repo.is_dir():
+        raise ValueError(f'{directory}: mount the recording drive and specify its absolute directory')
+    mount = mount_for(repo)
+    print(f"Recordings: {repo} on {mount['source']} mounted at {mount['target']}", flush=True)
+    system = mount_for('/')
+    if mount['maj:min'] == system['maj:min'] or disks_for_mount(mount) & disks_for_mount(system):
+        raise ValueError(f'{repo}: on the system disk; mount a separate recording drive')
+    try:
+        with tempfile.TemporaryFile(dir=repo):
+            pass
+    except OSError as error:
+        user = pwd.getpwuid(os.geteuid()).pw_name
+        raise ValueError(f'{repo}: {user} could not create a recording file: {error}') from error
+
+
+if __name__ == '__main__':
+    try:
+        check(sys.argv[1] if len(sys.argv) == 2 else os.environ.get('MANDEYE_REPO', '/media/usb'))
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        sys.exit(f'mandeye-storage: {error}')

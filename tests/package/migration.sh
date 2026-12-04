@@ -2,7 +2,8 @@
 # Internal to boot-test.sh. This test configures a disposable systemd instance.
 set -euo pipefail
 test "$(< /proc/1/comm)" = systemd
-test -e /.dockerenv
+test -b /dev/vda2 && test -b /dev/vdb && test -b /dev/vdc
+grep -q "systemd.unit=mandeye-ci.service" /proc/cmdline
 cd /test
 vendor=mandeye_controller.service
 fake=mandeye_fake_pps.service
@@ -37,6 +38,61 @@ ExecStartPre=
 ExecStart=
 ExecStart=/usr/bin/sleep infinity
 UNIT
+}
+
+readback() {
+    local unit=$1
+    # The operator has now deliberately switched from their preserved private
+    # executable to the packaged one. Keep the actual service identity, mount,
+    # JSON, aliases and boot policy while simulating only the absent sensors.
+    systemctl stop "$unit"
+    mkdir -p "/etc/systemd/system/$unit.d"
+    cat > "/etc/systemd/system/$unit.d/95-installed-program.conf" <<'UNIT'
+[Service]
+ExecStartPre=
+ExecStart=
+ExecStart=/opt/mandeye/control_program
+Environment=MANDEYE_LIDAR_SDK=BUTTER_LIDAR MANDEYE_GPIO_SIM=1 MANDEYE_DISABLE_BUZZER=1
+UNIT
+    systemctl daemon-reload
+    systemctl start "$unit"
+    python3 - "$unit" <<'PYTHON'
+import json, os, pwd, subprocess, sys, time
+from pathlib import Path
+from urllib.error import URLError
+from urllib.request import urlopen
+
+pid = int(subprocess.check_output(['systemctl', 'show', '-p', 'MainPID', '--value', sys.argv[1]]))
+assert pid > 1
+process = Path('/proc') / str(pid)
+program = Path('/opt/mandeye/control_program')
+assert (process / 'exe').resolve() == program
+assert process.stat().st_uid == pwd.getpwnam('mandeye').pw_uid
+for _ in range(120):
+    try:
+        with urlopen('http://127.0.0.1:8003/json/status', timeout=2) as response:
+            status = json.load(response)
+        if status['state'] == 'IDLE':
+            break
+    except URLError:
+        pass
+    time.sleep(.5)
+else:
+    raise AssertionError('The installed scanner did not reach IDLE')
+assert status['hash'] == os.environ['GITHUB_SHA'], status['hash']
+assert status['device_config_path'] == '/etc/mandeye/device.json'
+assert status['device_config'] == json.loads(Path(status['device_config_path']).read_text())
+assert status['lidar_sdk'] == 'BUTTER_LIDAR'
+controllers = []
+for exe in Path('/proc').glob('[0-9]*/exe'):
+    try:
+        if exe.resolve(strict=True).name == 'control_program':
+            controllers.append(int(exe.parent.name))
+    except (FileNotFoundError, PermissionError):
+        pass
+assert controllers == [pid], controllers
+print('Installed service:', sys.argv[1], 'PID', pid, 'user mandeye, revision', status['hash'], flush=True)
+PYTHON
 }
 
 if getent passwd pi; then exit 1; fi
@@ -79,15 +135,33 @@ PY
     activate=(runuser -u mandeye -- sudo -n /usr/sbin/mandeye-activate)
     mkdir -p /media/usb
     chown mandeye:mandeye /media/usb
-    assert_refusal 'system filesystem' "${activate[@]}"
+    assert_refusal 'system disk' "${activate[@]}"
     assert_state "$vendor" UnitFileState disabled
+    mount /dev/vda2 /media/usb
+    chmod 0777 /media/usb
+    assert_refusal 'system disk' "${activate[@]}"
+    umount /media/usb
     mount -t tmpfs -o mode=0777 tmpfs /media/usb
+    assert_refusal 'cannot identify a physical backing disk' "${activate[@]}"
+    umount /media/usb
+    mount /dev/vdb /media/usb
+    chmod 0777 /media/usb
     assert_refusal '/dev/mandeye-ci-missing: missing character device' "${activate[@]}"
     assert_state "$vendor" UnitFileState disabled
     sed -i 's|/dev/mandeye-ci-missing|/dev/zero|' /etc/mandeye/device.json
     chmod 0555 /media/usb
     assert_refusal 'could not create a recording file' "${activate[@]}"
     chmod 0777 /media/usb
+    printf '[Service]\nExecStartPre=/bin/false\nRestart=no\n' > "/etc/systemd/system/$vendor.d/60-fail.conf"
+    systemctl daemon-reload
+    assert_refusal 'returned non-zero' "${activate[@]}"
+    test -e /var/lib/mandeye/awaiting-activation
+    test ! -e "/etc/systemd/system/$vendor.d/10-mandeye-account.conf"
+    assert_state "$fake" UnitFileState disabled
+    assert_state "$fake" ActiveState inactive
+    assert_state "$vendor" UnitFileState disabled
+    rm "/etc/systemd/system/$vendor.d/60-fail.conf"
+    systemctl daemon-reload
     "${activate[@]}"
     for u in "$vendor" mandeye_libcamera_cam{0,1}.service mandeye_extra_gnss.service \
             mandeye_oled_status.service mandeye_murata_uart_driver.service; do
@@ -105,7 +179,10 @@ PY
     custom_repo='/media/usb/field "drive" 100%/'
     install -d -o mandeye -g mandeye "$custom_repo"
     systemctl stop "$vendor"
+    sed -i 's|/dev/full|/dev/urandom|' /etc/mandeye/device.json
+    fake_pid=$(systemctl show --property=MainPID --value "$fake")
     "${activate[@]}" --repo "$custom_repo"
+    test "$fake_pid" != "$(systemctl show --property=MainPID --value "$fake")"
     systemctl stop "$vendor"
     "${activate[@]}"
     pid=$(systemctl show --property=MainPID --value "$vendor")
@@ -120,12 +197,45 @@ PY
     printf '[Service]\nEnvironmentFile=/etc/mandeye/recording.env\n' > "/etc/systemd/system/$vendor.d/owner.conf"
     systemctl daemon-reload
     systemctl stop "$vendor"
+    sha256sum "/etc/systemd/system/$vendor.d/10-mandeye-account.conf" > /tmp/previous-account.sha256
     assert_refusal 'but the checked mount is' "${activate[@]}" --repo "$custom_repo"
+    sha256sum -c /tmp/previous-account.sha256
     assert_state "$vendor" ActiveState inactive
     "${activate[@]}"
     pid=$(systemctl show --property=MainPID --value "$vendor")
     tr '\0' '\n' < "/proc/$pid/environ" > /tmp/mandeye-running-env
     grep -Fx "MANDEYE_REPO=$env_repo" /tmp/mandeye-running-env
+
+    # Switching profiles retires only PPS previously started and enabled by
+    # activation. An independently running SlavePPS retains its PID and policy.
+    systemctl stop "$vendor"
+    service_double "$slave"
+    systemctl daemon-reload
+    systemctl start "$slave"
+    slave_pid=$(systemctl show --property=MainPID --value "$slave")
+    python3 - <<'PYTHON'
+import json
+from pathlib import Path
+p = Path('/etc/mandeye/device.json')
+d = json.loads(p.read_text())
+d['fake_pps'] = []
+p.write_text(json.dumps(d))
+PYTHON
+    "${activate[@]}"
+    assert_state "$fake" ActiveState inactive
+    assert_state "$fake" UnitFileState disabled
+    assert_state "$slave" MainPID "$slave_pid"
+    assert_state "$slave" UnitFileState disabled
+
+    systemctl stop "$vendor"
+    umount /media/usb
+    mkdir -p "$env_repo"
+    chown mandeye:mandeye "$env_repo"
+    systemctl start "$vendor"
+    assert_state "$vendor" ActiveState inactive
+    mount /dev/vdc /media/usb
+    install -d -o mandeye -g mandeye "$env_repo"
+    readback "$vendor"
 
     # A session with the previous helper aliases can reload the installed file.
     bash -O expand_aliases -ec '
@@ -149,11 +259,20 @@ sha256sum /opt/mandeye/control_program "$old_postinst" > /tmp/mandeye-legacy.sha
 install -d /etc/mandeye
 # A scanner owner explicitly maps their historical build to a local JSON.
 dpkg-deb --fsys-tarfile new.deb | tar -xO ./usr/share/mandeye/examples/pro-cm4-bookworm.json >/etc/mandeye/device.json
+sed -i '/"gnss": {/,/^  },/c\  "gnss": null,' /etc/mandeye/device.json
 printf '\n' >> /etc/mandeye/device.json
 selected=$vendor
+selector=$vendor
+if [[ "$scenario" == enabled ]]; then
+    selector=field-scanner.service
+    ln -s "$vendor" "/etc/systemd/system/$selector"
+    printf '%s\n' "$selector" > /etc/mandeye/controller-unit
+fi
 if [[ "$scenario" == custom-masked ]]; then
     selected=my-scanner.service
-    printf '%s\n' "$selected" > /etc/mandeye/controller-unit
+    selector=custom-alias.service
+    ln -s "$selected" "/etc/systemd/system/$selector"
+    printf '%s\n' "$selector" > /etc/mandeye/controller-unit
     systemctl mask "$vendor"
 fi
 mkdir -p "/etc/systemd/system/$selected.d" "/etc/systemd/system/$slave.d"
@@ -187,7 +306,7 @@ sha256sum /etc/mandeye/device.json "/etc/systemd/system/$selected" \
 
 systemctl start "$selected"
 pid=$(systemctl show --property=MainPID --value "$selected")
-assert_refusal "Upgrade refused: $selected is active" dpkg -i /test/new.deb
+assert_refusal "Upgrade refused: $selector is active" dpkg -i /test/new.deb
 test "$(dpkg-query -W -f='${Status} ${Version}' "$package")" = "install ok installed $old_version"
 sha256sum -c /tmp/mandeye-legacy.sha256
 sha256sum -c /tmp/mandeye-local.sha256
@@ -204,7 +323,7 @@ assert_state "$selected" ActiveState inactive
 assert_state "$selected" UnitFileState "$boot"
 assert_state "$selected" User mandeye
 /usr/sbin/mandeye-activate --status | tee /tmp/effective
-grep -Fx "Unit=$selected" /tmp/effective
+grep -Fx "Unit=$selector" /tmp/effective
 grep -Fx 'User=mandeye' /tmp/effective
 grep -F '/home/mandeye/control_program' /tmp/effective
 # Check the actual SlavePPS parser under systemd with the preserved drop-in.
@@ -225,10 +344,16 @@ import json
 from pathlib import Path
 assert json.loads(Path('/tmp/slave-effective').read_text()) == dict(uart='/dev/ttyCI', baud=115200, device='/dev/pps7')
 PY
+mkdir -p /media/usb
+chown mandeye:mandeye /media/usb
+systemctl start "$selected"
+assert_state "$selected" ActiveState inactive
+mount /dev/vdb /media/usb
+chown mandeye:mandeye /media/usb
 systemctl start "$selected"
 assert_state "$selected" ActiveState active
 # A second upgrade refusal now uses the new package's scripts.
-assert_refusal "Upgrade refused: $selected is active" dpkg -i /test/new.deb
+assert_refusal "Upgrade refused: $selector is active" dpkg -i /test/new.deb
 assert_state "$selected" UnitFileState "$boot"
 if [[ "$scenario" == custom-masked ]]; then
     assert_state "$vendor" LoadState masked
@@ -248,4 +373,7 @@ if [[ "$scenario" == custom-masked ]]; then
     assert_state "$selected" ActiveState active
     assert_state "$vendor" MainPID "$(systemctl show --property=MainPID --value "$selected")"
 fi
+readback "$selected"
+assert_state "$selected" UnitFileState "$boot"
+assert_state "$selector" MainPID "$(systemctl show --property=MainPID --value "$selected")"
 echo "PASS: dpkg refusal, rollback, stopped upgrade and operator restart ($scenario)"

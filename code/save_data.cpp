@@ -1,131 +1,77 @@
 #include "save_data.h"
-#include "gpios.h"
-#include "save_laz.h"
+#include <cerrno>
 #include <chrono>
-#include <filesystem>
+#include <dirent.h>
 #include <fstream>
-#include <iostream>
+#include <iomanip>
 #include <sstream>
-#include <string>
+#include <system_error>
+#include <unistd.h>
 
 namespace mandeye
 {
-
-std::pair<std::string, std::optional<LazStats>>
-savePointcloudData(LidarPointsBufferPtr buffer, const std::string& directory, int chunk, bool beepOnLaz)
+namespace
 {
-	using namespace std::chrono_literals;
-	char lidarName[256];
+template <typename Write>
+void writeFile(const std::filesystem::path& path, Write write)
+{
+	std::ofstream out(path);
+	if(!out)
+		throw std::runtime_error(path.string() + ": cannot open for writing");
+	write(out);
+	out.close();
+	if(!out)
+		throw std::runtime_error(path.string() + ": write or close failed");
+}
+} // namespace
+
+LazStats saveScanData(const ScanChunk& data, const std::filesystem::path& directory, int chunk,
+					  const std::function<std::string(const LazStats&)>& statusReport)
+{
+	auto closeDirectory = [](DIR* handle) { closedir(handle); };
+	std::unique_ptr<DIR, decltype(closeDirectory)> dir(opendir(directory.c_str()), closeDirectory);
+	if(!dir)
+		throw std::system_error(errno, std::generic_category(), "opening scan directory " + directory.string());
+	auto syncDirectory = [&]() {
+		if(syncfs(dirfd(dir.get())) < 0)
+			throw std::system_error(errno, std::generic_category(), "syncing scan directory " + directory.string());
+	};
+	std::ostringstream number;
+	number << std::setfill('0') << std::setw(4) << chunk;
+	auto file = [&](const char* prefix, const char* extension) { return directory / (prefix + number.str() + extension); };
 
 	const auto start = std::chrono::steady_clock::now();
-	snprintf(lidarName, 256, "lidar%04d.laz", chunk);
-	std::filesystem::path lidarFilePath = std::filesystem::path(directory) / std::filesystem::path(lidarName);
-	std::cout << "Savig lidar buffer of size " << buffer->size() << " to " << lidarFilePath << std::endl;
-	auto saveStatus = saveLaz(lidarFilePath.string(), buffer);
+	const auto lidar = file("lidar", ".laz");
+	auto stats = saveLaz(lidar.string(), data.points);
+	if(!stats)
+		throw std::runtime_error(lidar.string() + ": could not write LAZ");
+	syncDirectory();
+	stats->m_saveDurationSec2 = std::chrono::duration<float>(std::chrono::steady_clock::now() - start).count();
 
-	system("sync");
-	const auto end = std::chrono::steady_clock::now();
-	const std::chrono::duration<float> elapsed_seconds = end - start;
-	if(saveStatus)
-	{
-		saveStatus->m_saveDurationSec2 = elapsed_seconds.count();
-		if(beepOnLaz && gpioClientPtr)
+	writeFile(file("imu", ".csv"), [&](std::ostream& out) {
+		out << "timestamp gyroX gyroY gyroZ accX accY accZ imuId timestampUnix\n";
+		for(const auto& p : *data.imu)
 		{
-			std::cout << "Saved LAZ file: " << lidarFilePath << std::endl;
-			gpioClientPtr->beep({50, 100, 50, 100});
+			if(p.timestamp > 0)
+				out << p.timestamp << " " << p.gyro_x << " " << p.gyro_y << " " << p.gyro_z << " " << p.acc_x << " " << p.acc_y << " " << p.acc_z << " "
+					<< p.laser_id << " " << p.epoch_time << "\n";
 		}
-	}
-	else
-	{
-		std::cout << "Error saving laz file " << lidarFilePath << std::endl;
-	}
-	return {lidarFilePath.string(), saveStatus};
+	});
+	writeFile(file("lidar", ".sn"), [&](std::ostream& out) {
+		for(const auto& [id, sn] : data.lidars)
+			out << id << " " << sn << "\n";
+	});
+	auto writeGnss = [&](const auto& lines, const char* extension) {
+		if(lines)
+			writeFile(file("gnss", extension), [&](std::ostream& out) {
+				for(const auto& line : *lines)
+					out << line;
+			});
+	};
+	writeGnss(data.gnss, ".gnss");
+	writeGnss(data.gnssRaw, ".nmea");
+	writeFile(file("status", ".json"), [&](std::ostream& out) { out << statusReport(*stats); });
+	syncDirectory();
+	return *stats;
 }
-
-void saveLidarList(const std::unordered_map<uint32_t, std::string>& lidars, const std::string& directory, int chunk)
-{
-	using namespace std::chrono_literals;
-	char lidarName[256];
-	snprintf(lidarName, 256, "lidar%04d.sn", chunk);
-	std::filesystem::path lidarFilePath = std::filesystem::path(directory) / std::filesystem::path(lidarName);
-	std::cout << "Savig lidar list of size " << lidars.size() << " to " << lidarFilePath << std::endl;
-
-	std::ofstream lidarStream(lidarFilePath);
-	for(const auto& [id, sn] : lidars)
-	{
-		lidarStream << id << " " << sn << "\n";
-	}
-	lidarStream.close();
-	system("sync");
-	return;
-}
-
-void saveImuData(LidarIMUBufferPtr buffer, const std::string& directory, int chunk)
-{
-	using namespace std::chrono_literals;
-	char lidarName[256];
-	snprintf(lidarName, 256, "imu%04d.csv", chunk);
-	std::filesystem::path lidarFilePath = std::filesystem::path(directory) / std::filesystem::path(lidarName);
-	std::cout << "Savig imu buffer of size " << buffer->size() << " to " << lidarFilePath << std::endl;
-	std::ofstream lidarStream(lidarFilePath.c_str());
-	lidarStream << "timestamp gyroX gyroY gyroZ accX accY accZ imuId timestampUnix\n";
-	std::stringstream ss;
-
-	for(const auto& p : *buffer)
-	{
-		if(p.timestamp > 0)
-		{
-			ss << p.timestamp << " " << p.gyro_x << " " << p.gyro_y << " " << p.gyro_z << " " << p.acc_x << " " << p.acc_y << " " << p.acc_z << " "
-			   << p.laser_id << " " << p.epoch_time << "\n";
-		}
-	}
-	lidarStream << ss.rdbuf();
-
-	lidarStream.close();
-	system("sync");
-	return;
-}
-
-void saveGnssData(std::deque<std::string>& buffer, const std::string& directory, int chunk)
-{
-	using namespace std::chrono_literals;
-	char lidarName[256];
-	snprintf(lidarName, 256, "gnss%04d.gnss", chunk);
-	std::filesystem::path lidarFilePath = std::filesystem::path(directory) / std::filesystem::path(lidarName);
-	std::cout << "Savig gnss buffer of size " << buffer.size() << " to " << lidarFilePath << std::endl;
-	std::ofstream lidarStream(lidarFilePath.c_str());
-	std::stringstream ss;
-
-	for(const auto& p : buffer)
-	{
-		ss << p;
-	}
-	lidarStream << ss.rdbuf();
-
-	lidarStream.close();
-	system("sync");
-	return;
-}
-
-void saveGnssRawData(std::deque<std::string>& buffer, const std::string& directory, int chunk)
-{
-	using namespace std::chrono_literals;
-	char lidarName[256];
-	snprintf(lidarName, 256, "gnss%04d.nmea", chunk);
-	std::filesystem::path lidarFilePath = std::filesystem::path(directory) / std::filesystem::path(lidarName);
-	std::cout << "Savig gnss raw buffer of size " << buffer.size() << " to " << lidarFilePath << std::endl;
-	std::ofstream lidarStream(lidarFilePath.c_str());
-	std::stringstream ss;
-
-	for(const auto& p : buffer)
-	{
-		ss << p;
-	}
-	lidarStream << ss.rdbuf();
-
-	lidarStream.close();
-	system("sync");
-	return;
-}
-
 } // namespace mandeye

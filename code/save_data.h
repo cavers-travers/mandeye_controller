@@ -1,17 +1,25 @@
 #pragma once
-#include "lidars/BaseLidarClient.h"
 #include "save_laz.h"
 #include <deque>
+#include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <unordered_map>
 
 namespace mandeye
 {
-std::pair<std::string, std::optional<LazStats>>
-savePointcloudData(LidarPointsBufferPtr buffer, const std::string& directory, int chunk, bool beepOnLaz);
-void saveLidarList(const std::unordered_map<uint32_t, std::string>& lidars, const std::string& directory, int chunk);
-void saveImuData(LidarIMUBufferPtr buffer, const std::string& directory, int chunk);
-void saveGnssData(std::deque<std::string>& buffer, const std::string& directory, int chunk);
-void saveGnssRawData(std::deque<std::string>& buffer, const std::string& directory, int chunk);
+struct ScanChunk
+{
+	LidarPointsBufferPtr points;
+	LidarIMUBufferPtr imu;
+	std::unordered_map<uint32_t, std::string> lidars;
+	std::optional<std::deque<std::string>> gnss;
+	std::optional<std::deque<std::string>> gnssRaw;
+};
+
+// Returns only after the LAZ and its accompanying files have been written and synced.
+// The saved status describes this chunk before its result is published to the live panel.
+LazStats saveScanData(const ScanChunk& data, const std::filesystem::path& directory, int chunk,
+					  const std::function<std::string(const LazStats&)>& statusReport);
 } // namespace mandeye

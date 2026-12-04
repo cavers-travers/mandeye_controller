@@ -1,6 +1,8 @@
 #!/usr/bin/python3
 """Check a scanner and activate its services from the owner's sudo session."""
 import argparse
+from contextlib import ExitStack
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -53,6 +55,10 @@ def check_device(user, path):
             raise ValueError(f"{path}: {user} needs read and write access") from None
 
 
+def uses_controller_gpio(config):
+    return any(value is not None for group in ("leds", "buttons") for value in config[group].values())
+
+
 def recording_directory(unit, user):
     environment = dict(item.split("=", 1) for item in shlex.split(property_of(unit, "Environment")))
     repo = environment.get("MANDEYE_REPO", "/media/usb")
@@ -71,47 +77,97 @@ def recording_directory(unit, user):
     return "/media/usb" if "MANDEYE_REPO" in unset or "MANDEYE_REPO=" + repo in unset else repo
 
 
-def check_storage(user, directory):
-    repo = Path(directory)
-    if not repo.is_absolute() or not repo.is_dir():
-        raise ValueError(f"{directory}: mount the recording drive and specify its absolute directory")
-    # Print the kernel's mount information, including bind mounts and subdirectories.
-    mount = json.loads(subprocess.check_output(
-        ["findmnt", "--json", "--target", str(repo), "--output", "SOURCE,TARGET"], text=True
-    ))["filesystems"][0]
-    print(f"Recordings: {repo} on {mount['source']} mounted at {mount['target']}", flush=True)
-    if repo.stat().st_dev == os.stat("/").st_dev or mount["target"] == "/":
-        raise ValueError(f"{repo}: on the system filesystem. Mount the recording drive before activation.")
-    try:
-        # Exercise creation and deletion with the service UID and supplementary groups.
-        as_account(user, sys.executable, "-c",
-                   "import sys,tempfile; tempfile.TemporaryFile(dir=sys.argv[1]).close()", str(repo))
-    except subprocess.CalledProcessError:
-        raise ValueError(f"{repo}: the service account {user} could not create a recording file") from None
+CAMERAS = ("mandeye_picamera.service", "mandeye_picamera_ftp.service")
+MANAGED_PPS = PENDING.with_name("activation-pps")
+SYSTEMD = Path("/etc/systemd/system")
 
 
-def write_account(unit, user, repo):
-    directory = Path("/etc/systemd/system") / (unit + ".d")
-    directory.mkdir(exist_ok=True)
+def account_settings(unit, user, repo):
     content = f"[Service]\nUser={user}\n"
-    if unit == VENDOR:
+    if unit == VENDOR or unit in CAMERAS:
         if any(c in repo for c in "\n\r\x00"):
             raise ValueError("--repo must be a single-line path")
         escaped = repo.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
         content += f'Environment="MANDEYE_REPO={escaped}"\n'
-    path = directory / "10-mandeye-account.conf"
-    with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as out:
-        out.write(content)
-        os.fchmod(out.fileno(), 0o644)
-    os.replace(out.name, path)
+        content += f'[Unit]\nRequiresMountsFor="{escaped}"\n'
+    return content
 
 
-def activate(unit, repo_override):
-    user = os.environ.get("SUDO_USER")
-    if os.geteuid() != 0 or not user or pwd.getpwnam(user).pw_uid == 0:
-        raise ValueError("Run sudo mandeye-activate from your scanner's existing non-root login.")
-    if unit != VENDOR or (not PENDING.exists() and not Path(
-            "/etc/systemd/system/mandeye_controller.service.d/10-mandeye-account.conf").is_file()):
+class FileChanges:
+    """Keep exact originals until the new systemd configuration has started."""
+
+    def __init__(self):
+        self.temps = ExitStack()
+        self.undo = ExitStack()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, value, trace):
+        try:
+            if kind is not None:
+                self.undo.close()
+        finally:
+            self.temps.close()
+
+    def write(self, path, value):
+        temp = Path(self.temps.enter_context(tempfile.TemporaryDirectory(dir=path.parent)))
+        if path.is_symlink() or path.exists():
+            original = temp / "original"
+            os.link(path, original, follow_symlinks=False)
+            self.undo.callback(os.replace, original, path)
+        else:
+            self.undo.callback(path.unlink, missing_ok=True)
+        if value is None:
+            path.unlink(missing_ok=True)
+        else:
+            replacement = temp / "new"
+            replacement.write_text(value)
+            replacement.chmod(0o644)
+            os.replace(replacement, path)
+
+
+def systemctl(*args):
+    subprocess.run(["systemctl", *args], check=True)
+
+
+def service_state(unit):
+    return property_of(unit, "UnitFileState"), property_of(unit, "ActiveState")
+
+
+def needs_pps_restart(service, owned, previous, inputs):
+    if previous.get(service) == inputs:
+        return False
+    if owned:
+        return True
+    # Earlier helpers kept no ownership record. Reload a running packaged PPS
+    # with the requested new wiring, retaining its existing boot policy. A
+    # custom clock daemon may take its configuration from somewhere else.
+    pid = property_of(service, "MainPID")
+    program = os.readlink(f"/proc/{pid}/exe").removesuffix(" (deleted)")
+    packaged = {FAKE: "/opt/mandeye/extras/mandeye_fake_pps", SLAVE: "/opt/mandeye/extras/slave_pps"}
+    return program == packaged[service]
+
+
+def restore_services(touched):
+    # The account files and pending marker have already been restored. Make a
+    # best effort on every unit even if one operator override rejects recovery.
+    def recover(*args):
+        if subprocess.run(["systemctl", *args]).returncode:
+            print("Activation rollback failed: systemctl " + " ".join(args), file=sys.stderr)
+
+    recover("daemon-reload")
+    for unit, (boot, old_state) in reversed(touched.items()):
+        if old_state != "active":
+            recover("stop", unit)
+        if property_of(unit, "UnitFileState") != boot:
+            recover("enable" if boot == "enabled" else "disable", unit)
+        if old_state == "active" and property_of(unit, "ActiveState") != "active":
+            recover("start", unit)
+
+
+def activate(unit, repo_override, user):
+    if unit != VENDOR or (not PENDING.exists() and not (SYSTEMD / (VENDOR + ".d") / "10-mandeye-account.conf").is_file()):
         raise ValueError("This is an existing installation. Check mandeye-activate --status and start the selected service manually.")
     if property_of(unit, "ActiveState") not in ("inactive", "failed"):
         raise ValueError(f"Finish the recording and stop {unit} before activation.")
@@ -120,8 +176,9 @@ def activate(unit, repo_override):
     as_account(user, "/opt/mandeye/control_program", "--validate-config", str(CONFIG))
     config = json.loads(CONFIG.read_text())
     repo = repo_override if repo_override is not None else recording_directory(unit, user)
-    check_storage(user, repo)
-    check_device(user, config["gpiochip"])
+    as_account(user, "/usr/lib/mandeye/mandeye-storage", repo)
+    if uses_controller_gpio(config):
+        check_device(user, config["gpiochip"])
     if config["gnss"]:
         check_device(user, config["gnss"]["uart"])
     if config["fake_pps"]:
@@ -134,21 +191,62 @@ def activate(unit, repo_override):
         check_device(slave_user, config["slave_pps"]["uart"])
         check_device(slave_user, config["slave_pps"]["device"])
 
-    for service in OWNER_UNITS:
-        if property_of(service, "LoadState") == "loaded":
-            write_account(service, user, repo)
-    subprocess.run(["systemctl", "daemon-reload"], check=True)
-    if property_of(unit, "User") != user:
-        raise ValueError(f"An existing systemd override selects a different User for {unit}. Check systemctl cat {unit}.")
-    effective_repo = recording_directory(unit, user)
-    if Path(effective_repo) != Path(repo):
-        raise ValueError(f"{unit} selects {effective_repo!r}, but the checked mount is {repo!r}. Check systemctl cat {unit}.")
-    PENDING.unlink(missing_ok=True)
-    services = ([FAKE] if config["fake_pps"] else []) + ([SLAVE] if config["slave_pps"] else []) + [unit]
-    subprocess.run(["systemctl", "enable", "--now", *services], check=True)
-    for service in services:
-        subprocess.run(["systemctl", "is-active", "--quiet", service], check=True)
-    report(unit)
+    inputs = {}
+    if config["fake_pps"]:
+        inputs[FAKE] = {"gpiochip": config["gpiochip"], "outputs": config["fake_pps"]}
+    if config["slave_pps"]:
+        inputs[SLAVE] = config["slave_pps"]
+    previous = json.loads(MANAGED_PPS.read_text()) if MANAGED_PPS.exists() else {}
+    owned = set(previous.get("owned", []))
+    states = {service: service_state(service) for service in (owned | inputs.keys() | {unit})}
+    managed = {service for service in inputs if service in owned or states[service] == ("disabled", "inactive")}
+    for service, (boot, state) in states.items():
+        if boot not in ("enabled", "disabled") or state not in ("active", "inactive", "failed"):
+            raise ValueError(f"{service} is {boot}/{state}; check its systemd policy before activation")
+
+    touched = {}
+    try:
+        with FileChanges() as files:
+            for service in OWNER_UNITS:
+                if service in CAMERAS or property_of(service, "LoadState") == "loaded":
+                    directory = SYSTEMD / (service + ".d")
+                    directory.mkdir(exist_ok=True)
+                    files.write(directory / "10-mandeye-account.conf", account_settings(service, user, repo))
+            systemctl("daemon-reload")
+            if property_of(unit, "User") != user:
+                raise ValueError(f"An existing systemd override selects a different User for {unit}. Check systemctl cat {unit}.")
+            effective_repo = recording_directory(unit, user)
+            if Path(effective_repo) != Path(repo):
+                raise ValueError(f"{unit} selects {effective_repo!r}, but the checked mount is {repo!r}. Check systemctl cat {unit}.")
+            report(unit)
+            for service in (FAKE, SLAVE):
+                if service not in states:
+                    continue
+                boot, state = states[service]
+                if service not in inputs:
+                    touched[service] = states[service]
+                    systemctl("disable", "--now", service)
+                    continue
+                if service in managed and boot != "enabled":
+                    touched[service] = states[service]
+                    systemctl("enable", service)
+                if state != "active":
+                    touched[service] = states[service]
+                    systemctl("start", service)
+                elif needs_pps_restart(service, service in owned, previous.get("inputs", {}), inputs[service]):
+                    touched[service] = states[service]
+                    systemctl("restart", service)
+                systemctl("is-active", "--quiet", service)
+            files.write(MANAGED_PPS, json.dumps({"owned": sorted(managed), "inputs": inputs}) + "\n")
+            files.write(PENDING, None)
+            touched[unit] = states[unit]
+            if states[unit][0] != "enabled":
+                systemctl("enable", unit)
+            systemctl("start", unit)
+            systemctl("is-active", "--quiet", unit)
+    except BaseException:
+        restore_services(touched)
+        raise
 
 
 def main():
@@ -160,7 +258,15 @@ def main():
     if args.status:
         report(unit)
     else:
-        activate(unit, args.repo)
+        user = os.environ.get("SUDO_USER")
+        if os.geteuid() != 0 or not user or pwd.getpwnam(user).pw_uid == 0:
+            raise ValueError("Run sudo mandeye-activate from your scanner's existing non-root login.")
+        with open("/run/mandeye-activation.lock", "a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError("Another activation is in progress.") from None
+            activate(property_of(unit, "Id"), args.repo, user)
 
 
 if __name__ == "__main__":

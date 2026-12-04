@@ -1,12 +1,13 @@
 # Build the field package
 
-On 64-bit Raspberry Pi OS Bookworm, use the Raspberry Pi camera libraries from the distribution archive. Check out the commit you want to test, including submodules.
+On 64-bit Raspberry Pi OS Bookworm, use the Raspberry Pi camera libraries from the distribution archive. Copy the HTTPS clone URL from the repository you want to build. Select its branch, tag or commit before configuring CMake.
 
 ```bash
-git clone --recurse-submodules https://github.com/dlubom/mandeye_controller.git
+read -r -p 'Repository HTTPS clone URL: ' repo
+git clone "$repo" mandeye_controller
 cd mandeye_controller
-git fetch origin pull/5/head
-git switch --detach FETCH_HEAD
+read -r -p 'Branch, tag or commit to build: ' revision
+git checkout "$revision"
 git submodule update --init --recursive
 sudo apt update
 sudo apt install build-essential cmake file git pkg-config libserial-dev libgpiod-dev \

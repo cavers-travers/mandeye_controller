@@ -22,7 +22,7 @@
                 if (obj.hasOwnProperty('fs'))
                 {
                     $('.disk').text( obj.fs.FileSystemClient.free_str);
-                    $('.filesystem').text(obj.fs.FileSystemClient.error);
+                    $('.filesystem').text(obj.fs.FileSystemClient.error || '');
                     list = document.getElementById("dirs");
                     list.innerHTML = ""
                     for (let i =0; i <  obj.fs.FileSystemClient.dirs.length; i++ )
@@ -30,16 +30,6 @@
                         list.innerHTML += "<li>"+obj.fs.FileSystemClient.dirs[i] +"</li>";
                     }
                 }
-                if (obj.hasOwnProperty('gnss'))
-                {
-                    $('.gnss').text( obj.gnss.gga.satellites_tracked);
-                }
-                else
-                {
-                    $('.gnss').text( "N/A");
-                }
-
-
             });
         };
 
@@ -51,20 +41,13 @@
             }).then(function(data) {
                 var obj = jQuery.parseJSON(data);
 
-                $('.msgs_lidar').text( obj.lidar.counters.lidar);
-                $('.msgs_imu').text( obj.lidar.counters.imu);
-                $('.state').text( obj.state);
-
-                if (obj.hasOwnProperty('gnss'))
-                {
-                    $('.gnss').text( obj.gnss.gga.satellites_tracked);
-                }
-                else
-                {
-                    $('.gnss').text( "N/A");
-                }
-
-
+                var counters = obj.lidar && obj.lidar.counters || {};
+                var gga = obj.gnss && obj.gnss.gga;
+                $('.state').text(obj.state);
+                $('.save_error').text(obj.lastSaveError || '');
+                $('.msgs_lidar').text(counters.lidar == null ? 'N/A' : counters.lidar);
+                $('.msgs_imu').text(counters.imu == null ? 'N/A' : counters.imu);
+                $('.gnss').text(gga ? gga.satellites_tracked : 'N/A');
             });
         };
 
@@ -209,7 +192,7 @@
             <td class="disk">-1</td>
             <td class="state">-1</td>
             <td class="gnss">-1</td>
-            <td class="filesystem"></td>
+            <td><div class="save_error"></div><div class="filesystem"></div></td>
         </tr>
     </table>
     <ul id="dirs">

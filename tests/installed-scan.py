@@ -90,6 +90,7 @@ def finish_scan(controller, repo, config):
     request("/trig/stop_bag")
     status = wait_for_state(controller, "IDLE")
     assert status["device_config"] == config and status["device_config_path"] == str(DEVICE)
+    assert status["lastSaveError"] == ""
     assert status["lidar_sdk"] == "BUTTER_LIDAR"
     git_sha = os.environ.get("GITHUB_SHA")
     if git_sha:
@@ -147,6 +148,70 @@ def scan(repo, config, usb):
             raise
 
 
+def check_failed_save(directory, mode):
+    repo = directory / f"failed-{mode}"
+    repo.mkdir()
+    env = dict(os.environ, MANDEYE_REPO=str(repo), MANDEYE_GPIO_SIM="1",
+               MANDEYE_LIDAR_SDK="BUTTER_LIDAR")
+    with tempfile.TemporaryFile(mode="w+") as log:
+        proc = subprocess.Popen([PROGRAM], stdin=subprocess.PIPE, stdout=log,
+                                stderr=subprocess.STDOUT, env=env)
+        try:
+            status = wait_for_state(proc, "SCANNING")
+            if mode in ("final", "laz-full"):
+                first = finish_scan(proc, repo, status["device_config"])
+                request("/trig/start_bag")
+                wait_for_state(proc, "SCANNING")
+                target = first.with_name(f"lidar{int(first.stem[5:]) + 1:04d}.laz")
+                if mode == "final":
+                    # Reject opening the LAZ path even when CI runs as root.
+                    target.mkdir()
+                else:
+                    target.symlink_to("/dev/full")
+                request("/trig/stop_bag")
+            elif mode == "periodic":
+                target = next(repo.glob("continousScanning_*")) / "imu0000.csv"
+                target.symlink_to("/dev/full")
+            else:
+                first = finish_scan(proc, repo, status["device_config"])
+                target = next(repo.glob("stopScans_*")) / f"status{int(first.stem[5:]) + 1:04d}.json"
+                target.symlink_to("/dev/full")
+                request("/trig/stopscan")
+            status = wait_for_state(proc, "USB_IO_ERROR", timeout=50)
+            assert str(target) in status["lastSaveError"], status
+            assert status["lastLazStatus"]["filename"] == "", status
+            request("/trig/start_bag")
+            assert json.loads(request("/json/status"))["state"] == "USB_IO_ERROR"
+            print(f"{mode} save reported USB_IO_ERROR for {target.name}.", flush=True)
+        finally:
+            proc.kill()
+            proc.wait()
+
+
+def check_disconnected_gpio(directory, config):
+    config = copy.deepcopy(config)
+    config["leds"].update(continuous=None, buzzer=None)
+    config["buttons"]["continuous"] = None
+    DEVICE.write_text(json.dumps(config))
+    repo = directory / "disconnected-gpio"
+    repo.mkdir()
+    env = dict(os.environ, MANDEYE_REPO=str(repo), MANDEYE_GPIO_SIM="1",
+               MANDEYE_LIDAR_SDK="BUTTER_LIDAR")
+    with tempfile.TemporaryFile() as log:
+        proc = subprocess.Popen([PROGRAM], stdin=subprocess.PIPE, stdout=log,
+                                stderr=subprocess.STDOUT, env=env)
+        try:
+            status = wait_for_state(proc, "SCANNING")
+            assert status["device_config"] == config and status["buzzer"] is False
+            assert status["gpio"]["leds"] == dict(LED_GPIO_STOP_SCAN=False, LED_GPIO_COPY_DATA=False,
+                                                  LED_GPIO_CONTINOUS_SCANNING="NA", BUZZER="NA")
+            assert status["gpio"]["buttons"] == dict(BUTTON_STOP_SCAN=False, BUTTON_CONTINOUS_SCANNING="NA")
+            finish_scan(proc, repo, config)
+        finally:
+            proc.kill()
+            proc.wait()
+
+
 def check_default_sdk(directory):
     repo = directory / "default-sdk"
     repo.mkdir()
@@ -191,6 +256,9 @@ if __name__ == "__main__":
         try:
             scan(directory / "usb-sdk", cave, usb=True)
             scan(directory / "environment-sdk", cave, usb=False)
+            for mode in ("final", "laz-full", "periodic", "stationary"):
+                check_failed_save(directory, mode)
+            check_disconnected_gpio(directory, cave)
             check_default_sdk(directory)
             check_usb_restart(directory)
         finally:

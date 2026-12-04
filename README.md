@@ -7,17 +7,26 @@ Mandeye is an open-hardware handheld scanner for [HDMapping](https://github.com/
 
 ## Download and verify the field package
 
-Use **64-bit Raspberry Pi OS Bookworm**. Check `dpkg --print-architecture` for `arm64` and `VERSION_CODENAME` in `/etc/os-release` for `bookworm`. Sign in to GitHub and download the single **.deb** from the PR comment. Open the instructions linked beside it. Both testers should record the same SHA-256. The comment shows the test merge revision, package availability and expiry. [PR #5 download and checksum](https://github.com/dlubom/mandeye_controller/pull/5#issuecomment-7343362678)
+Use **64-bit Raspberry Pi OS Bookworm**. On the Pi, `dpkg --print-architecture` should print `arm64` and `/etc/os-release` should contain `VERSION_CODENAME=bookworm`.
 
-In the directory containing the download, run the following in one shell. Paste the full **test merge**, **attempt number** and **SHA-256** from the comment. Continue only when the check prints `OK`.
+Get the **.deb**, its **SHA-256** and the **source revision** from the same build.
+
+- For a pull request, use the package comment in **that pull request**. It links the current download and the installation guide for that revision.
+- For a manual build, open **Actions → Test packages (Bookworm ARM64)** in the repository that produced it. Select the successful run for your branch or tag and open its summary. The summary links the tested file and the matching guide.
+- When a maintainer distributes a release, use the package and checksum supplied with that release.
+
+Sign in to GitHub for Actions downloads. If an artifact has expired, use the new filename and checksum from a successful rebuild. For several scanners, use the same file on each. Keep the published revision and checksum with your installation notes.
+
+On the Pi, open a shell in the download directory and paste the **exact filename** and **SHA-256** from the build. Continue in this shell only if verification prints `OK`.
 
 ```bash
-read -rp 'Test merge (40 hex digits): ' revision
-read -rp 'Build attempt number: ' attempt
-read -rp 'Package SHA-256 (64 hex digits): ' sha256
-package="mandeye-multisensor-bookworm-arm64-${revision}-a${attempt}.deb"
-printf '%s  %s\n' "$sha256" "$package" | sha256sum --check
+read -r -p 'Downloaded .deb filename: ' package
+read -r -p 'Published SHA-256: ' sha256
+printf '%s  %s\n' "$sha256" "./$package" | sha256sum --check
+dpkg-deb -f "./$package" Package Version Architecture
 ```
+
+The package identifies itself as `mandeye-multisensor`, architecture `arm64`. Record its Debian version as well as the checksum. After installation, compare it with `dpkg-query -W mandeye-multisensor`.
 
 ## Install on a new Raspberry Pi
 
@@ -44,7 +53,7 @@ printf '%s  %s\n' "$sha256" "$package" | sha256sum --check
    UUID=<USB-UUID> /media/usb exfat defaults,nofail,uid=<UID>,gid=<GID>,umask=0022 0 0
    ```
 
-   Run `sudo systemctl daemon-reload`, `sudo mount /media/usb` and `findmnt -T /media/usb -o TARGET,SOURCE,FSTYPE`. For ext4 use its ordinary ownership and mode on the mounted filesystem. Check that the source matches the USB partition and the operator can create a file there.
+   Run `sudo systemctl daemon-reload`, `sudo mount /media/usb` and `findmnt -T /media/usb -o TARGET,SOURCE,FSTYPE`. For ext4 use its ordinary ownership and mode on the mounted filesystem. Check that the source matches the USB partition and the operator can create a file there. When exchanging disks, update a UUID-based mount to point to the replacement.
 
 4. Select the closest wiring example. The package supplies `rpi4.json`, `rpi5.json`, `pro-cm4-bookworm.json` and `cm5-direct.json`. For example:
 
@@ -53,9 +62,9 @@ printf '%s  %s\n' "$sha256" "$package" | sha256sum --check
    sudoedit /etc/mandeye/device.json
    ```
 
-   Check the GPIO chip and line offsets on this Pi (`gpiodetect` and `gpioinfo` from the `gpiod` package). Match each LED, buzzer and button role to its wire and button pull. Enable the UARTs used by the chosen carrier in `/boot/firmware/config.txt`. Use `dtoverlay -h <overlay-name>` for that board's pin choices. Disable the serial login console on any UART used by the scanner. Reboot after changing overlays, then check the device paths in `/dev`. In particular the historical Pi 4 example specifies `/dev/S0` for GNSS. Enter the actual UART or set `gnss` to `null` if absent. [Raspberry Pi UART configuration](https://www.raspberrypi.com/documentation/computers/configuration.html#configure-uarts)
+   Check the GPIO chip and line offsets on this Pi (`gpiodetect` and `gpioinfo` from the `gpiod` package). Match each LED, buzzer and button role to its wire and button pull. For an unwired role, keep its key and set its value to `null` (for example `"buzzer": null` or `"stationary": null` inside `buttons`). Enable the UARTs used by the chosen carrier in `/boot/firmware/config.txt`. Use `dtoverlay -h <overlay-name>` for that board's pin choices. Disable the serial login console on any UART used by the scanner. Reboot after changing overlays, then check the device paths in `/dev`. In particular the historical Pi 4 example specifies `/dev/S0` for GNSS. Enter the actual UART or set `gnss` to `null` if absent. [Raspberry Pi UART configuration](https://www.raspberrypi.com/documentation/computers/configuration.html#configure-uarts)
 
-   **CaveTronic's scanner** uses the Pro CM4 example and the Linux account `mandeye`. Set `gnss` to `null` and `operation.benchmark_usb` to `true`. Verify stationary/write/continuous LEDs on GPIO **20/16/21**, buzzer **24**, and stationary/continuous buttons **25/8**, both pull-down. Keep both FakePPS pairs, **3 → /dev/ttyAMA2** and **2 → /dev/ttyAMA5**. Check `gpiochip` against this unit.
+   **Two-head wiring example.** CaveTronic's scanner uses the Pro CM4 example and the Linux account `mandeye`. Set `gnss` to `null` and `operation.benchmark_usb` to `true`. Verify stationary/write/continuous LEDs on GPIO **20/16/21**, buzzer **24**, and stationary/continuous buttons **25/8**, both pull-down. Keep both FakePPS pairs, **3 → /dev/ttyAMA2** and **2 → /dev/ttyAMA5**. Check `gpiochip` against this unit.
 
 5. With the drive mounted and the lidars connected, run one activation command from the operator account:
 
@@ -63,7 +72,9 @@ printf '%s  %s\n' "$sha256" "$package" | sha256sum --check
    sudo mandeye-activate
    ```
 
-   If the scanner uses a different recording mount, pass its absolute path with `sudo mandeye-activate --repo /path/to/recordings`. Check the reported mount source, service account and executable. Activation checks access, starts the controller and enables it at boot. It also starts FakePPS when the configuration defines outputs. Resolve any reported field, device, permission or mount error and repeat the command. Use `id` and `ls -l` on the reported device to check group access. If the device belongs to `gpio` or `dialout`, an administrator can add the operator to that group with `sudo usermod -aG <group> "$(id -un)"` from the operator's login. Log in again before the wiring demos. Continue with [your first scan](#record-and-open-your-first-scan).
+   For a different recording mount, pass its absolute path with `sudo mandeye-activate --repo /path/to/recordings`. Check the reported mount source, service account and executable. On every start, the controller checks that the account can write to the directory and that its backing disk is separate from the system drive. If this check fails, mount the drive and start the service again.
+
+   Activation starts the controller, enables it at boot and starts the configured PPS services. If it reports a device permission error, use `id` and `ls -l` on the named device to check group access. For devices owned by `gpio` or `dialout`, an administrator can grant the operator access with `sudo usermod -aG <group> "$(id -un)"` from that account. Log in again before the wiring demos. After correcting an error, repeat activation. Continue with [your first scan](#record-and-open-your-first-scan).
 
 ## Update a working scanner
 
@@ -96,7 +107,7 @@ printf '%s  %s\n' "$sha256" "$package" | sha256sum --check
    /usr/sbin/mandeye-activate --status
    ```
 
-   The package refuses an upgrade while the selected controller is active. Continue only after a safe stop. On a first migration, copy an example as in step 4 above and map **every** pin, pull, UART, PPS pair and operating setting from the scanner's previous header. Later package upgrades retain the local JSON. Inspect existing SlavePPS overrides with `systemctl cat mandeye_slave_pps.service`. [SlavePPS inputs and migration](extras/SlavePPS/README.md)
+   Compare `dpkg-query -W mandeye-multisensor` with the Debian version from the downloaded file. The package refuses an upgrade while the selected controller is active. Continue only after a safe stop. On a first migration, copy an example as in step 4 above and map **every** pin, pull, UART, PPS pair and operating setting from the scanner's previous header. Later package upgrades retain the local JSON. Inspect existing SlavePPS overrides with `systemctl cat mandeye_slave_pps.service`. [SlavePPS inputs and migration](extras/SlavePPS/README.md)
 
 4. Check the effective `User` and `ExecStart`. Existing local units and drop-ins can point to a home-directory build. To switch such a unit deliberately, use `sudo systemctl edit "$unit"`:
 
@@ -106,21 +117,20 @@ printf '%s  %s\n' "$sha256" "$package" | sha256sum --check
    ExecStart=/opt/mandeye/control_program
    ```
 
-   Check `/opt/mandeye/control_program --validate-config`, the recording mount and service account permissions. Start the intended PPS services and controller yourself (`sudo systemctl start "$unit"`), respecting any deliberate mask. For a maintenance boot, first remove the boot argument and reboot under the original policy. A disabled unit can be started for the test without enabling it. Check the running revision below and [record a scan](#record-and-open-your-first-scan).
+   If you maintain your own controller unit, set `RequiresMountsFor=/path/to/recordings` in its `[Unit]` section using the actual recording path. Systemd then waits for the configured mount at boot. Check `/opt/mandeye/control_program --validate-config`, the mount and service account permissions. Start the intended PPS services and controller yourself (`sudo systemctl start "$unit"`), respecting any deliberate mask. For a maintenance boot, first remove the boot argument and reboot under the original policy. A disabled unit can be started for the test without enabling it. Check the running revision below and [record a scan](#record-and-open-your-first-scan).
 
 ## Record and open your first scan
 
-1. Open `http://<Pi-address>:8003/` on the scanner network. Allow for the systemd startup delay and lidar discovery. Inspect `http://<Pi-address>:8003/json/status` or run `curl -fsS localhost:8003/json/status | python3 -m json.tool` on the Pi. Compare `hash` to the **test merge** in the download comment. Check `device_config`, `lidar_sdk`, the Livox serial numbers and data flow. Check synchronization when your scanner uses PPS or PTP.
+1. Open `http://<Pi-address>:8003/` on the scanner network. Allow for the systemd startup delay and lidar discovery. Inspect `http://<Pi-address>:8003/json/status` or run `curl -fsS localhost:8003/json/status | python3 -m json.tool` on the Pi. Compare `hash` with the published source revision (the test merge for a PR build). Check `device_config`, `lidar_sdk`, the Livox serial numbers and data flow. Check synchronization when your scanner uses PPS or PTP.
 2. In `IDLE`, choose **Start Record**, confirm `SCANNING`, and collect at least ten seconds. With `operation.autostart_recording` enabled, the controller starts the first recording itself after it becomes ready. Systemd boot enablement controls the service separately.
-3. Choose **Stop Record**. Wait for the controller to finish writing, the write LED to go out and `IDLE` to persist. The status field `lastLazStatus.filename` identifies the final chunk. Open that **lidarNNNN.laz** from the USB drive in CloudCompare. Check its points, the sample rows below the header in **imuNNNN.csv**, and the matching **statusNNNN.json** in the same **continousScanning_NNNN** directory. A short final chunk is normal. After a successful stop, **Start Record** should work again.
-4. For field acceptance, both operators record package SHA-256, running hash, unit/account, actual mount source and final filenames. Reboot and repeat the scan under the chosen boot policy. On the CaveTronic unit, test each LED, buzzer and button, check both USB benchmark speeds in `fs_benchmark`, and check each lidar by serial number. With one head connected at power-on, match its label to `lidar.multi.LivoxLidarInfo[].sn`, check that the point and IMU counters increase and `lidar.is_synced` becomes true. Record and open a chunk. Repeat for the other head, then run both together and confirm that both serial numbers appear. Save the two-head status and `lidarNNNN.sn` alongside the LAZ and IMU.
+3. Choose **Stop Record**. Wait for the controller to finish writing, the write LED to go out and `IDLE` to persist. On success, `lastLazStatus.filename` identifies the final chunk from this recording. On `USB_IO_ERROR`, the panel shows the file that failed to save. The same diagnostic is available in `lastSaveError` and the service journal. Check the drive before beginning another scan. Open that **lidarNNNN.laz** from the USB drive in CloudCompare. Check its points, the sample rows below the header in **imuNNNN.csv**, and the matching **statusNNNN.json** in the same **continousScanning_NNNN** directory. A short final chunk is normal. After a successful stop, **Start Record** should work again.
+4. Record the package SHA-256, installed version, running hash, unit/account, actual mount source and final filenames for this scanner. Reboot and repeat the scan under the chosen boot policy. Test each fitted LED, buzzer and button. When USB benchmarking is enabled, check both speeds in `fs_benchmark`. On a multi-head scanner such as CaveTronic’s, check each lidar by serial number. With one head connected at power-on, match its label to `lidar.multi.LivoxLidarInfo[].sn`, check that the point and IMU counters increase and `lidar.is_synced` becomes true. Record and open a chunk. Repeat for the other head, then run both together and confirm that both serial numbers appear. Save the two-head status and `lidarNNNN.sn` alongside the LAZ and IMU.
 
 ## Local settings and diagnostics
 
 The controller reads two files at startup. The local `/etc/mandeye/device.json` selects wiring, PPS and operation. The USB file `mandeye_config.json` in `MANDEYE_REPO` (default `/media/usb/`) carries acquisition settings. A USB `lidar_sdk` takes precedence over `MANDEYE_LIDAR_SDK`, followed by the default `LIVOX_SDK2`. Preserve any `picamera` section for the optional Picamera2 application. The field package includes Livox SDK2 and the `BUTTER_LIDAR` simulator.
 
-
-Change the local `operation` settings independently of the wiring. Finish any scan before restarting the service to apply changes.
+Change the local `operation` settings independently of the wiring. To change PPS wiring on a scanner configured with `mandeye-activate`, finish the scan, verify its files, stop the controller and repeat activation. It restarts its PPS services when their parameters change and disables the ones it previously enabled if their configuration is removed. For PPS services enabled manually or by an older installer, check their boot policy yourself after removing a PPS configuration.
 
 | Setting | Effect |
 |---|---|

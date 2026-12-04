@@ -20,7 +20,7 @@ function render(r, a, p = pr) {
   return bodyFor(repoUrl, p, r, a);
 }
 function available(r = run, items = [artifact], direct = '') {
-  return availability(r, items, direct, merge, Date.now());
+  return availability(r, items, direct, merge, Date.now(), r?.run_attempt);
 }
 
 test('revisions include both head and current test merge; a historic matrix rerun has no standing', () => {
@@ -49,6 +49,7 @@ test('a late upload from an older attempt can neither supply nor replace the new
   const fromSecond = {...artifact, id: 333, name: artifact.name.replace('-a1.deb', '-a2.deb')};
   assert.equal(available(second, [artifact]).state, 'unavailable');
   assert.equal(available(second, [fromSecond, artifact]).id, 333);
+  assert.equal(available(run, [fromSecond, artifact]).state, 'unavailable');
 });
 
 test('signed-in link, install guide, head, test merge, raw artifact checksum and expiry use platform metadata', () => {
@@ -77,11 +78,18 @@ test('failure, cancellation, expired, deleted, contradictory and malformed artif
   assert.equal(canReplace(render(run, available()), render(run, {state: 'expired'})), true);
 });
 
-function mockGitHub({p = pr, runs = [run], artifacts = [artifact], comments = [], candidates = [p], live = p}) {
+function job(attempt, name = 'Build and test .deb', conclusion = 'success') {
+  return {run_id: run.id, run_attempt: attempt, name, head_sha: head, status: 'completed', conclusion};
+}
+
+function mockGitHub({p = pr, runs = [run], artifacts = [artifact], comments = [], candidates = [p], live = p,
+  jobs = [job(1)], refreshedRuns = runs}) {
   const published = [];
   let reads = 0;
   const pulls = {get: async () => ({data: ++reads === 1 ? p : live}), list: () => candidates};
-  const actions = {getWorkflowRun: async () => ({data: run}), listWorkflowRuns: () => runs,
+  let runListings = 0;
+  const actions = {getWorkflowRun: async () => ({data: run}), listWorkflowRuns: () => ++runListings === 1 ? runs : refreshedRuns,
+    listJobsForWorkflowRun: options => runs.some(r => r.id === options.run_id) && options.filter === 'all' ? jobs : [],
     listWorkflowRunArtifacts: () => artifacts};
   const issues = {listComments: () => comments, createComment: async c => published.push(c),
     updateComment: async c => published.push(c)};
@@ -131,7 +139,7 @@ test('same-repo finalizer cannot apply an obsolete attempt result; a fresh succe
     payload: {repository: base.repo, pull_request: p}};
   for (const [attempt, expected] of [[1, /Building and testing/], [2, /Download the .deb/]]) {
     const a2 = {...artifact, id: 322, name: artifact.name.replace('-a1.deb', '-a2.deb')};
-    const {github, published} = mockGitHub({p, runs: [pending], artifacts: [a2, artifact]});
+    const {github, published} = mockGitHub({p, runs: [pending], jobs: [job(2)], artifacts: [a2, artifact]});
     github.rest.actions.getWorkflowRun = async () => ({data: pending});
     await publish(github, direct, 'success', attempt);
     assert.match(published[0].body, expected);
@@ -144,4 +152,70 @@ test('build runs do not cancel each other, and reruns replace the actual raw art
   assert.match(yml, /name: \$\{\{ env.PACKAGE \}\}\s+path: .*\$\{\{ env.PACKAGE \}\}\s+archive: false\s+overwrite: true/);
   assert.ok(yml.indexOf('bash tests/package/boot-test.sh') < yml.indexOf('actions/upload-artifact@'));
   assert.ok(yml.indexOf('bash .github/ci/installed-scan.sh') < yml.indexOf('actions/upload-artifact@'));
+});
+
+test('a publisher-only rerun carries the package from the last successful build job', async () => {
+  const third = {...run, run_attempt: 3};
+  const artifact2 = {...artifact, id: 333, name: artifact.name.replace('-a1.deb', '-a2.deb')};
+  const jobs = [job(1), job(2), job(3, 'result / comment')];
+  const fixture = mockGitHub({runs: [third], artifacts: [artifact2, artifact], jobs});
+  await publish(fixture.github, event, '', 1);
+  assert.match(fixture.published[0].body, /artifacts\/333/);
+  assert.match(fixture.published[0].body, /-a2\.deb/);
+  assert.match(fixture.published[0].body, /Build 22, attempt 3/);
+
+  for (const artifacts of [[artifact], [{...artifact2, expired: true}], [{...artifact2, workflow_run: {id: 456}}]]) {
+    const invalid = mockGitHub({runs: [third], artifacts, jobs});
+    await publish(invalid.github, event, '', 1);
+    assert.doesNotMatch(invalid.published[0].body, /\/artifacts\//);
+  }
+});
+
+test('a failed, ambiguous or concurrent uploader prevents reuse of an earlier success', async () => {
+  const second = {...run, run_attempt: 2};
+  for (const jobs of [[job(1), job(2, 'Build and test .deb', 'failure'), job(2, 'result / comment')],
+    [job(1), job(1), job(2, 'result / comment')], [job(1), job(2, 'result / comment'), job(3)],
+    [job(1)], [{...job(1), run_id: 999}, job(2, 'result / comment')],
+    [{...job(1), head_sha: 'f'.repeat(40)}, job(2, 'result / comment')]]) {
+    const fixture = mockGitHub({runs: [second], jobs});
+    await publish(fixture.github, event, '', 1);
+    assert.doesNotMatch(fixture.published[0].body, /\/artifacts\//);
+  }
+});
+
+test('a new run or attempt starting during discovery cannot publish the older download', async () => {
+  for (const fresh of [{...run, run_attempt: 2}, {...run, id: 777, run_number: 23}]) {
+    const fixture = mockGitHub({refreshedRuns: [{...fresh, status: 'in_progress', conclusion: null}, run]});
+    await publish(fixture.github, event, '', 1);
+    assert.ok(fixture.published.every(comment => !comment.body.includes('/artifacts/')));
+  }
+});
+
+test('default-branch PR synchronization invalidates an obsolete fork link before a new build is available', async () => {
+  const p = {...pr, head: {...pr.head, sha: 'e'.repeat(40)}};
+  const fixture = mockGitHub({p, comments: [{id: 77, user: {login: 'github-actions[bot]'}, body: render(run, available())}]});
+  await publish(fixture.github, {...event, eventName: 'pull_request_target',
+    payload: {repository: base.repo, pull_request: p}}, '', 1);
+  assert.equal(fixture.published.length, 1);
+  assert.match(fixture.published[0].body, /Waiting for a build/);
+  assert.doesNotMatch(fixture.published[0].body, /\/artifacts\//);
+});
+
+test('only a publisher-only rerun adds the carried package to the summary of its own attempt', async () => {
+  const p = {...pr, head: {...pr.head, repo: base.repo}};
+  const current = {...run, head_repository: base.repo, run_attempt: 2};
+  const direct = {...event, eventName: 'pull_request', runId: run.id, sha: merge,
+    payload: {repository: base.repo, pull_request: p}};
+  const check = async (runs, jobs, files, trigger) => {
+    const {github} = mockGitHub({p, runs, jobs, artifacts: files});
+    github.rest.actions.getWorkflowRun = async () => ({data: trigger});
+    return publish(github, direct, 'success', 2);
+  };
+  const partial = await check([current], [job(1), job(2, 'result / comment')], [artifact], current);
+  assert.match(partial, /artifacts\/321/);
+  const a2 = {...artifact, name: artifact.name.replace('-a1.deb', '-a2.deb')};
+  assert.equal(await check([current], [job(2)], [a2], current), undefined);
+  const latest = {...current, id: 456, run_number: 23};
+  assert.equal(await check([latest], [{...job(2), run_id: 456}],
+    [{...a2, workflow_run: {id: 456}}], current), undefined);
 });

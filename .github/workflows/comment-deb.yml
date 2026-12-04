@@ -6,6 +6,8 @@ on:
       build_result:
         type: string
         default: ''
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]
   workflow_run:
     workflows: ["Test packages (Bookworm ARM64)"]
     types: [requested, in_progress, completed]
@@ -18,6 +20,8 @@ jobs:
   comment:
     if: >-
       github.event_name == 'schedule' ||
+      (github.event_name == 'pull_request_target' &&
+       (github.event.action != 'edited' || github.event.changes.base != null)) ||
       (github.event_name == 'pull_request' &&
        github.event.pull_request.head.repo.id == github.event.repository.id) ||
       (github.event_name == 'workflow_run' &&
@@ -32,8 +36,9 @@ jobs:
       group: field-deb-comment-writer
       queue: max
     steps:
-      # For workflow_run and schedule this SHA belongs to the publisher on
-      # the default branch. The reusable PR path above accepts same-repo PRs only.
+      # workflow_run, schedule and pull_request_target use the base repository.
+      # Never check out a fork head/merge in this publisher. The reusable
+      # pull_request path above accepts only same-repository PRs.
       - uses: actions/checkout@v6
         with:
           ref: ${{ github.sha }}
@@ -46,4 +51,5 @@ jobs:
         with:
           script: |
             const { publish } = require('./.github/ci/package-comment.cjs');
-            await publish(github, context, process.env.BUILD_RESULT, Number(process.env.ATTEMPT));
+            const summary = await publish(github, context, process.env.BUILD_RESULT, Number(process.env.ATTEMPT));
+            if (summary) await core.summary.addRaw(summary).write();

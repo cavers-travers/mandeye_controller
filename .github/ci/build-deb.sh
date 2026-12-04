@@ -10,7 +10,13 @@ test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 cmake -S . -B /tmp/build -DCMAKE_BUILD_TYPE=Release -DMANDEYE_USE_LIBCAMERA=ON
 cmake --build /tmp/build --parallel "$(nproc)"
 ctest --test-dir /tmp/build --output-on-failure
-cpack --config /tmp/build/CPackConfig.cmake -G DEB -B /packages -D "CPACK_PACKAGE_FILE_NAME=${PACKAGE%.deb}"
+# Give uploads of the same Git revision distinct Debian revisions. Local
+# CPack builds keep their source-derived version.
+release="${GITHUB_RUN_ID:?}.${GITHUB_RUN_ATTEMPT:?}"
+cpack --config /tmp/build/CPackConfig.cmake -G DEB -B /packages \
+    -D "CPACK_PACKAGE_FILE_NAME=${PACKAGE%.deb}" -D "CPACK_DEBIAN_PACKAGE_RELEASE=$release"
+version=$(dpkg-deb -f "/packages/$PACKAGE" Version)
+test "${version##*-}" = "$release"
 dpkg-deb -f "/packages/$PACKAGE" Package Version Architecture Depends Recommends
 test "$(dpkg-deb -f "/packages/$PACKAGE" Package)" = mandeye-multisensor
 test "$(dpkg-deb -f "/packages/$PACKAGE" Architecture)" = arm64

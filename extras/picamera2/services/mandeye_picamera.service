@@ -4,10 +4,9 @@ After=local-fs.target
 
 [Service]
 User=pi
-StandardOutput=null
-StandardError=null
+ExecCondition=/usr/lib/mandeye/mandeye-storage
 ExecStartPre=/bin/sleep 20
-ExecStart=python3 -u /opt/mandeye/extras/picamera2/camera.py 
+ExecStart=/usr/bin/python3 -u /opt/mandeye/extras/picamera2/camera.py
 Restart=always
 
 [Install]

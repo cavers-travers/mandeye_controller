@@ -11,6 +11,7 @@ for unit in mandeye_libcamera_cam{0,1}.service; do
 done
 test -z "$(getent passwd pi)"
 python3 tests/package/test-device-config.py
+python3 tests/package/test-picamera-config.py
 python3 -m venv /tmp/scan-venv
 /tmp/scan-venv/bin/pip install --disable-pip-version-check 'laspy[lazrs]==2.6.1'
 /tmp/scan-venv/bin/python tests/installed-scan.py

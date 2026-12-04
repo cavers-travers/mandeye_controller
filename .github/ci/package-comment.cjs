@@ -17,7 +17,23 @@ function currentRun(runs, pr) {
     .sort((a, b) => b.run_number - a.run_number || b.run_attempt - a.run_attempt)[0];
 }
 
-function availability(run, artifacts, directResult, merge, now) {
+function uploadAttempt(run, jobs) {
+  // GitHub retains jobs from successful earlier attempts on a partial rerun.
+  // Require evidence of the current attempt; a stale job listing cannot certify it.
+  if (!jobs.some(j => j.run_attempt === run.run_attempt) || jobs.some(j =>
+    j.run_id !== run.id || j.head_sha !== run.head_sha || !Number.isSafeInteger(j.run_attempt) ||
+    j.run_attempt < 1 || j.run_attempt > run.run_attempt)) return null;
+  const builds = jobs.filter(j => j.name === 'Build and test .deb');
+  const attempt = Math.max(...builds.map(j => j.run_attempt));
+  const latest = builds.filter(j => j.run_attempt === attempt);
+  if (latest.length !== 1 || latest[0].status !== 'completed' || latest[0].conclusion !== 'success') return null;
+  // Only a rerun of the comment jobs can inherit a package. A failed, skipped
+  // or incomplete newer build must never fall back to an older artifact.
+  if (jobs.some(j => j.run_attempt > attempt && !['result / comment', 'building / comment'].includes(j.name))) return null;
+  return attempt;
+}
+
+function availability(run, artifacts, directResult, merge, now, artifactAttempt) {
   if (!run) return {state: 'waiting'};
   const outcome = run.status === 'completed' ? run.conclusion : directResult;
   if (!outcome) return {state: 'building'};
@@ -25,8 +41,13 @@ function availability(run, artifacts, directResult, merge, now) {
 
   // Artifact listings span all attempts of the same run. A raw file carries
   // its attempt in its basename, including when two uploads arrive out of order.
-  const name = `mandeye-multisensor-bookworm-arm64-${merge}-a${run.run_attempt}.deb`;
-  const matching = artifacts.filter(a => a.name === name && a.workflow_run?.id === run.id);
+  if (!artifactAttempt) return {state: 'unavailable'};
+  const prefix = `mandeye-multisensor-bookworm-arm64-${merge}-a`;
+  const name = `${prefix}${artifactAttempt}.deb`;
+  const runArtifacts = artifacts.filter(a => a.workflow_run?.id === run.id);
+  const attemptName = new RegExp(`^${prefix}(\\d+)\\.deb$`);
+  if (runArtifacts.some(a => Number(a.name.match(attemptName)?.[1]) > artifactAttempt)) return {state: 'unavailable'};
+  const matching = runArtifacts.filter(a => a.name === name);
   if (matching.length !== 1) return {state: 'unavailable'};
   const [a] = matching;
   const expires = Date.parse(a.expires_at);
@@ -93,7 +114,7 @@ async function publish(github, context, buildResult, attempt) {
   if (trigger && (trigger.path !== path || trigger.event !== 'pull_request' || !trigger.head_repository)) return;
 
   let candidates;
-  if (direct) {
+  if (direct || context.eventName === 'pull_request_target') {
     candidates = [context.payload.pull_request];
   } else if (trigger?.pull_requests?.length) {
     candidates = trigger.pull_requests;
@@ -116,20 +137,30 @@ async function publish(github, context, buildResult, attempt) {
 
     const comments = await list(rest.issues.listComments, {issue_number: pr.number});
     const previous = comments.find(c => c.user?.login === 'github-actions[bot]' && c.body?.startsWith(marker));
-    const runs = await list(rest.actions.listWorkflowRuns, {
+    const latestRun = async () => currentRun(await list(rest.actions.listWorkflowRuns, {
       workflow_id: trigger?.workflow_id || 'build-deb.yml', head_sha: pr.head.sha, event: 'pull_request',
-    });
-    const run = currentRun(runs, pr);
+    }), pr);
+    const run = await latestRun();
     if (!previous && !run && !trigger) continue;
     const directResult = direct && run?.id === context.runId && run.run_attempt === attempt &&
       context.sha === pr.merge_commit_sha ? buildResult : '';
-    const artifacts = run && (run.conclusion === 'success' || directResult === 'success')
-      ? await list(rest.actions.listWorkflowRunArtifacts, {run_id: run.id}) : [];
-    const availabilityNow = availability(run, artifacts, directResult, pr.merge_commit_sha, Date.now());
+    let artifacts = [];
+    let artifactAttempt = null;
+    if (run && (run.conclusion === 'success' || directResult === 'success')) {
+      const [jobs, items] = await Promise.all([
+        list(rest.actions.listJobsForWorkflowRun, {run_id: run.id, filter: 'all'}),
+        list(rest.actions.listWorkflowRunArtifacts, {run_id: run.id}),
+      ]);
+      artifactAttempt = uploadAttempt(run, jobs);
+      artifacts = items;
+    }
+    const availabilityNow = availability(run, artifacts, directResult, pr.merge_commit_sha, Date.now(), artifactAttempt);
     const body = bodyFor(`${context.serverUrl}/${repo.owner}/${repo.repo}`, pr, run, availabilityNow);
     // Refresh the PR after the slower artifact/comment listings. All writers
     // using this workflow share one lock; late events recompute from live data.
-    const live = await getPR(pr.number);
+    const [live, fresh] = await Promise.all([getPR(pr.number), latestRun()]);
+    if (fresh?.id !== run?.id || fresh?.run_attempt !== run?.run_attempt ||
+        fresh?.status !== run?.status || fresh?.conclusion !== run?.conclusion) continue;
     if (live.state !== 'open' || live.head.sha !== pr.head.sha ||
         live.head.repo?.id !== pr.head.repo.id || live.base.ref !== pr.base.ref ||
         live.merge_commit_sha !== pr.merge_commit_sha) continue;
@@ -137,6 +168,9 @@ async function publish(github, context, buildResult, attempt) {
     else if (previous.body !== body && canReplace(previous.body, body)) {
       await rest.issues.updateComment({...repo, comment_id: previous.id, body});
     }
+    // The build job writes its own summary. Restore it only on a partial
+    // rerun of this run's publisher, which carries an earlier upload.
+    if (directResult === 'success' && availabilityNow.state === 'ready' && artifactAttempt !== attempt) return body;
   }
 }
 

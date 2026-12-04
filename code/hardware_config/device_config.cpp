@@ -109,14 +109,23 @@ DeviceConfig parseDevice(nlohmann::json document, const std::string& path)
 
 	const Field leds = root.member("leds");
 	leds.object({"stationary", "write", "continuous", "buzzer"});
-	result.leds = {{LED::LED_GPIO_STOP_SCAN, gpio(leds.member("stationary"))},
-				   {LED::LED_GPIO_COPY_DATA, gpio(leds.member("write"))},
-				   {LED::LED_GPIO_CONTINOUS_SCANNING, gpio(leds.member("continuous"))},
-				   {LED::BUZZER, gpio(leds.member("buzzer"))}};
+	const std::pair<LED, const char*> ledRoles[] = {{LED::LED_GPIO_STOP_SCAN, "stationary"}, {LED::LED_GPIO_COPY_DATA, "write"},
+													{LED::LED_GPIO_CONTINOUS_SCANNING, "continuous"}, {LED::BUZZER, "buzzer"}};
+	for(const auto& [id, key] : ledRoles)
+	{
+		const auto field = leds.member(key);
+		if(!field.value.is_null())
+			result.leds.emplace(id, gpio(field));
+	}
 
 	const Field buttons = root.member("buttons");
 	buttons.object({"stationary", "continuous"});
-	auto button = [&](const Field& field) -> Button {
+	const std::pair<BUTTON, const char*> buttonRoles[] = {{BUTTON::BUTTON_STOP_SCAN, "stationary"}, {BUTTON::BUTTON_CONTINOUS_SCANNING, "continuous"}};
+	for(const auto& [id, key] : buttonRoles)
+	{
+		const auto field = buttons.member(key);
+		if(field.value.is_null())
+			continue;
 		field.object({"gpio", "pull"});
 		const auto pull = field.member("pull");
 		const std::map<std::string, GPIO::GPIO_PULL> modes{
@@ -124,10 +133,8 @@ DeviceConfig parseDevice(nlohmann::json document, const std::string& path)
 		auto it = modes.find(pull.string());
 		if(it == modes.end())
 			pull.error("expected up, down or off");
-		return {gpio(field.member("gpio")), it->second};
-	};
-	result.buttons = {{BUTTON::BUTTON_STOP_SCAN, button(buttons.member("stationary"))},
-					  {BUTTON::BUTTON_CONTINOUS_SCANNING, button(buttons.member("continuous"))}};
+		result.buttons.emplace(id, Button{gpio(field.member("gpio")), it->second});
+	}
 
 	const Field gnss = root.member("gnss");
 	if(!gnss.value.is_null())
