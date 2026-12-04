@@ -1,6 +1,6 @@
 {
   "name": "rpi5",
-  "gpiochip": "/dev/gpiochip4",
+  "gpiochip": "pinctrl-rp1",
   "leds": {
     "stationary": 26,
     "write": 19,

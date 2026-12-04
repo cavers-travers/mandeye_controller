@@ -1,8 +1,10 @@
 #include <SerialPort.h>
 #include <SerialStream.h>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <gpiod.h>
 #include <hardware_config/device_config.h>
 #include <iostream>
@@ -122,10 +124,12 @@ void sendPulses(const hardware::DeviceConfig& device)
 	const auto& chipPath = device.gpiochip;
 	std::cout << "Opening GPIO chip " << chipPath << std::endl;
 
-	gpiod_chip* chip = gpiod_chip_open(chipPath.c_str());
+	// Accepts a path, a gpiochipN name or a stable label such as pinctrl-rp1.
+	gpiod_chip* chip = gpiod_chip_open_lookup(chipPath.c_str());
 	if(chip == nullptr)
 	{
-		std::cerr << "Error: Unable to open GPIO chip." << std::endl;
+		std::cerr << "Error: Unable to open GPIO chip " << chipPath << " (" << std::strerror(errno)
+				  << "); compare with the labels listed by gpiodetect." << std::endl;
 		std::abort();
 	}
 

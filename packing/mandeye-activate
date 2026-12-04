@@ -55,6 +55,36 @@ def check_device(user, path):
             raise ValueError(f"{path}: {user} needs read and write access") from None
 
 
+GPIO_GET_CHIPINFO_IOCTL = 0x8044B401  # _IOR(0xB4, 0x01, struct gpiochip_info), 68 bytes
+
+
+def gpio_chip_label(path):
+    with open(path, "rb", buffering=0) as chip:
+        info = fcntl.ioctl(chip, GPIO_GET_CHIPINFO_IOCTL, bytes(68))
+    return info[32:64].split(b"\0", 1)[0].decode(errors="replace")
+
+
+def gpio_chip_path(chip):
+    """Resolve the device.json gpiochip value the way libgpiod's gpiod_chip_open_lookup does."""
+    if chip.startswith("/"):
+        return chip
+    if chip.isdigit():
+        chip = "gpiochip" + chip
+    if Path("/dev", chip).is_char_device():
+        return str(Path("/dev", chip))
+    found = []
+    for path in sorted(Path("/dev").glob("gpiochip*")):
+        try:
+            label = gpio_chip_label(path)
+        except OSError:
+            continue
+        if label == chip:
+            print(f"GPIO chip {chip}: {path}", flush=True)
+            return str(path)
+        found.append(f"{path.name} [{label}]")
+    raise ValueError(f"GPIO chip {chip!r} not found. Available: {', '.join(found) or 'none'}")
+
+
 def uses_controller_gpio(config):
     return any(value is not None for group in ("leds", "buttons") for value in config[group].values())
 
@@ -178,12 +208,12 @@ def activate(unit, repo_override, user):
     repo = repo_override if repo_override is not None else recording_directory(unit, user)
     as_account(user, "/usr/lib/mandeye/mandeye-storage", repo)
     if uses_controller_gpio(config):
-        check_device(user, config["gpiochip"])
+        check_device(user, gpio_chip_path(config["gpiochip"]))
     if config["gnss"]:
         check_device(user, config["gnss"]["uart"])
     if config["fake_pps"]:
         fake_user = property_of(FAKE, "User") or "root"
-        check_device(fake_user, config["gpiochip"])
+        check_device(fake_user, gpio_chip_path(config["gpiochip"]))
         for output in config["fake_pps"]:
             check_device(fake_user, output["uart"])
     if config["slave_pps"]:
