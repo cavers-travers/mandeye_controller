@@ -122,4 +122,4 @@ jobs:
       pull-requests: write
     uses: ./.github/workflows/comment-deb.yml
     with:
-      build_result: ${{ cancelled() && 'cancelled' || needs.building.result == 'failure' && 'failure' || needs.build.result }}
+      build_result: ${{ needs.building.result == 'cancelled' && 'cancelled' || needs.building.result == 'failure' && 'failure' || needs.build.result }}

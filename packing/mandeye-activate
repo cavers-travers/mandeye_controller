@@ -198,8 +198,13 @@ def activate(unit, repo_override, user):
         inputs[SLAVE] = config["slave_pps"]
     previous = json.loads(MANAGED_PPS.read_text()) if MANAGED_PPS.exists() else {}
     owned = set(previous.get("owned", []))
+    previous_inputs = previous.get("inputs", {})
     states = {service: service_state(service) for service in (owned | inputs.keys() | {unit})}
-    managed = {service for service in inputs if service in owned or states[service] == ("disabled", "inactive")}
+    managed = owned.intersection(inputs)
+    for service in inputs.keys() - previous_inputs.keys():
+        boot, state = states[service]
+        if boot == "disabled" and state in ("inactive", "failed"):
+            managed.add(service)
     for service, (boot, state) in states.items():
         if boot not in ("enabled", "disabled") or state not in ("active", "inactive", "failed"):
             raise ValueError(f"{service} is {boot}/{state}; check its systemd policy before activation")
@@ -233,7 +238,7 @@ def activate(unit, repo_override, user):
                 if state != "active":
                     touched[service] = states[service]
                     systemctl("start", service)
-                elif needs_pps_restart(service, service in owned, previous.get("inputs", {}), inputs[service]):
+                elif needs_pps_restart(service, service in owned, previous_inputs, inputs[service]):
                     touched[service] = states[service]
                     systemctl("restart", service)
                 systemctl("is-active", "--quiet", service)
