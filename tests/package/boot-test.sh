@@ -66,10 +66,14 @@ cp /guest/boot/vmlinuz-* kernel
 cp /guest/boot/initrd.img-* initrd
 # /dev/vda1 holds Bookworm. /dev/vda2 is a writable partition on the same
 # disk. /dev/vdb and /dev/vdc model interchangeable recording media.
-truncate -s 3100M system.img
-printf 'label: dos\nstart=2048,size=6291456,type=83\nstart=6293504,size=65536,type=83\n' | sfdisk system.img
-mkfs.ext4 -q -F -b 4096 -E offset=1048576 -d /guest system.img 786432
-mkfs.ext4 -q -F -b 4096 -E offset=3222274048 system.img 8192
+root_mib=3072
+second_mib=32
+second_start=$((1 + root_mib))
+truncate -s "$((second_start + second_mib))M" system.img
+printf 'label: dos\nstart=2048,size=%d,type=83\nstart=%d,size=%d,type=83\n' \
+    "$((root_mib * 2048))" "$((second_start * 2048))" "$((second_mib * 2048))" | sfdisk system.img
+mkfs.ext4 -q -F -b 4096 -E offset=1048576 -d /guest system.img "$((root_mib * 256))"
+mkfs.ext4 -q -F -b 4096 -E offset="$((second_start * 1048576))" system.img "$((second_mib * 256))"
 for name in recorder replacement; do
     truncate -s 96M "$name.img"
     mkfs.ext4 -q -F "$name.img"
