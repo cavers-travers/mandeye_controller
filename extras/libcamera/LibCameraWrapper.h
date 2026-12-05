@@ -21,7 +21,9 @@ const std::unordered_map<libcamera::ControlType, std::string> LibCameraControlTy
 	{libcamera::ControlType::ControlTypeString, "ControlTypeString"},
 	{libcamera::ControlType::ControlTypeRectangle, "ControlTypeRectangle"},
 	{libcamera::ControlType::ControlTypeSize, "ControlTypeSize"}};
-using CaptureCallback = void(cv::Mat& img, uint64_t timestamp, nlohmann::json& metaDataDump);
+//! For an MJPEG camera img is empty and jpeg holds the frame as the camera sent it;
+//! for other formats img holds the frame and jpeg is empty.
+using CaptureCallback = void(cv::Mat& img, std::vector<uchar>& jpeg, uint64_t timestamp, nlohmann::json& metaDataDump);
 class LibCameraWrapper
 {
 private:

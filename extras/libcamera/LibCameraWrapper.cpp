@@ -1,4 +1,5 @@
 #include "LibCameraWrapper.h"
+#include "MjpegFrame.h"
 
 #include <bits/this_thread_sleep.h>
 using namespace libcamera;
@@ -437,16 +438,26 @@ void LibCameraWrapper::requestComplete(Request* request)
 			for(auto bufferPair : buffers)
 			{
 				libcamera::FrameBuffer* buffer = bufferPair.second;
-				libcamera::StreamConfiguration& streamConfig = m_config->at(0);
 				m_requestTimestamp = buffer->metadata().timestamp + m_monoOffset;
 				auto mem = Mmap(buffer);
-				std::vector<uchar> memv(mem[0].begin(), mem[0].end());
-				cv::Mat img = cv::imdecode(memv, cv::IMREAD_COLOR);
-
+				if(mem.empty())
+					continue;
+				// The camera already sends JPEG: pass it on as it is, without decoding and encoding it again.
+				size_t frameSize = mem[0].size();
+				const auto planes = buffer->metadata().planes();
+				if(!planes.empty() && planes[0].bytesused > 0 && planes[0].bytesused < frameSize)
+					frameSize = planes[0].bytesused;
+				std::vector<uchar> jpeg = completeMjpegFrame(mem[0].data(), frameSize);
+				if(jpeg.empty())
+				{
+					std::cerr << "[WARNING] Incomplete MJPEG frame - skipping it" << std::endl;
+					continue;
+				}
+				cv::Mat img; // not decoded here; the web preview decodes it when asked
 				if(m_callback)
 				{
-					m_callback(img, m_requestTimestamp, metadataDump);
-				};
+					m_callback(img, jpeg, m_requestTimestamp, metadataDump);
+				}
 			}
 		}
 		else if(m_config->at(0).pixelFormat == libcamera::formats::RGB888)
@@ -468,9 +479,10 @@ void LibCameraWrapper::requestComplete(Request* request)
 				{
 					memcpy(img.ptr(i), ptr, ls);
 				}
+				std::vector<uchar> noJpeg;
 				if(m_callback)
 				{
-					m_callback(img, m_requestTimestamp, metadataDump);
+					m_callback(img, noJpeg, m_requestTimestamp, metadataDump);
 				}
 			}
 		}
