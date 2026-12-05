@@ -598,6 +598,7 @@ void stateWatcher()
 			const bool stationary = app_state == States::STOPING_STOP_SCAN;
 			mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_COPY_DATA, true);
 			auto data = retrieveChunk(true);
+			data.stationary = stationary;
 			if(!stationary)
 			{
 				for(int i = 0; i < 20; i++)

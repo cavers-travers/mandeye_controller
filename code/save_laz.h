@@ -16,5 +16,6 @@ struct LazStats
 	nlohmann::json produceStatus() const;
 };
 
-std::optional<LazStats> saveLaz(const std::string& filename, LidarPointsBufferPtr buffer);
+// With decimate, a buffer above 4M points is written as every n-th point (about 2M points).
+std::optional<LazStats> saveLaz(const std::string& filename, LidarPointsBufferPtr buffer, bool decimate = true);
 } // namespace mandeye
