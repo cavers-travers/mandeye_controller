@@ -8,11 +8,15 @@ Subscribes to the ZeroMQ status socket and redraws once a second (the drive is n
 
 | Line | Example | Content |
 |------|---------|---------|
-| 1 | `RECORDING 03:12` | Controller state in short form; elapsed time while recording or during a stop scan |
-| 2 | `LAZ:38 CSV:38 SS:2` | `.laz` and `.csv` files of this session's continuous scan; `SS` = saved stop scans |
-| 3 | `DEC:1 PTS:1.98M` | Decimation step and point count of the last saved LAZ (`DEC:1` = every point kept) |
-| 4 | `T:1796545123` | Lidar time in seconds; `NO SYNC` when it counts from the lidar's power-on (no PPS/PTP) |
-| 5 | `CAM_0:120/85M` | Per `CAMERA_*` and `LEPTON_*` directory: file count / total MB |
+| 1 | `RECORDING` | Controller state in short form. Errors: `LIDAR INIT ERROR`, `USB DRIVE ERROR`. A stop scan shows its elapsed time. |
+| 2 | `T01.23.45 R12.34 512G` | `T` time of the current or last recording (hh.mm.ss), `R` time left on the drive (hh.mm), free space (`M`, `G`, `T`). During an error: its reason, e.g. `NO DRIVE`. |
+| 3 | `LAZ:1003 SS:2` | Number of the newest `lidarNNNN.laz` of this session; `SS` = saved stop scans |
+| 4 | `DEC:1 PTS:1.98M` | Decimation step and point count of the last saved LAZ (`DEC:1` = every point kept) |
+| 5 | `CAM_0:120/85M` | Per `CAMERA_*` and `LEPTON_*` directory: file count / total MB. Warnings such as `!LIDAR 1 DIRTY` take turns with it, 2 s each. |
+
+`R` is the free space above the controller's 1 GB reserve divided by the average write rate of the recording, which includes lidars, cameras and stop scans. It appears 30 s into a recording, as `R--.--` before, and stays with the last rate between recordings. Above 99 hours it shows `R>99h`.
+
+The errors and warnings are listed in the [main README](../../README.md#errors-and-warnings).
 
 A line holds 21 characters; longer content is cut.
 

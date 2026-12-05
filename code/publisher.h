@@ -3,7 +3,9 @@
 #include <atomic>
 #include <mutex>
 #include <nlohmann/json.hpp>
+#include <string>
 #include <thread>
+#include <vector>
 #include <zmq.hpp>
 namespace mandeye
 {
@@ -21,6 +23,12 @@ public:
 	void SetMode(const std::string& mode);
 	//! Decimation step and point count of the last saved LAZ (shown on the OLED).
 	void SetLastLaz(int decimationStep, uint64_t pointsCount);
+	//! Short reason of LIDAR_ERROR or USB_IO_ERROR; empty when there is no error.
+	void SetErrorReason(const std::string& reason);
+	//! Problems that do not stop recording, e.g. "LIDAR 1 DIRTY".
+	void SetWarnings(const std::vector<std::string>& warnings);
+	//! Free space the controller keeps on the drive; recording stops below it.
+	void SetMinFreeMb(float minFreeMb);
 
 private:
 	void worker();
@@ -30,6 +38,9 @@ private:
 	std::string m_mode;
 	int m_lastDecimationStep{0}; // 0 until the first LAZ is saved
 	uint64_t m_lastPointsCount{0};
+	std::string m_errorReason;
+	std::vector<std::string> m_warnings;
+	float m_minFreeMb{0};
 	zmq::context_t m_context;
 	zmq::socket_t m_publisher;
 	std::thread m_thread;

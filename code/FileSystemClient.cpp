@@ -228,13 +228,16 @@ std::vector<std::string> FileSystemClient::GetDirectories()
 	return fn;
 }
 
-bool FileSystemClient::IsRecordingDriveReady(std::string& reason)
+bool FileSystemClient::IsRecordingDriveReady(std::string& reason, std::string* shortReason)
 {
+	std::string unusedShortReason;
+	std::string& shortText = shortReason ? *shortReason : unusedShortReason;
 	struct stat repo;
 	struct stat root;
 	if(stat(m_repository.c_str(), &repo) != 0 || !S_ISDIR(repo.st_mode))
 	{
 		reason = m_repository + ": recording directory not found";
+		shortText = "NO DRIVE";
 		return false;
 	}
 	// The packaged service sets this; a developer run may record to any directory.
@@ -242,14 +245,17 @@ bool FileSystemClient::IsRecordingDriveReady(std::string& reason)
 	if(requireDrive && std::string(requireDrive) == "1" && stat("/", &root) == 0 && repo.st_dev == root.st_dev)
 	{
 		reason = m_repository + ": no recording drive mounted (directory is on the system disk)";
+		shortText = "NO DRIVE";
 		return false;
 	}
 	if(access(m_repository.c_str(), W_OK) != 0)
 	{
 		reason = m_repository + ": recording drive is not writable";
+		shortText = "READ ONLY";
 		return false;
 	}
 	reason.clear();
+	shortText.clear();
 	return true;
 }
 

@@ -3,6 +3,7 @@
 #include "lidars/BaseLidarClient.h"
 #include "livox_lidar_def.h"
 #include "utils/TimeStampProvider.h"
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <deque>
@@ -39,6 +40,12 @@ public:
 	//! Returns true if a point cloud packet arrived within the last kDataFlowTimeout
 	bool isDataFlowing() const override;
 
+	//! Point cloud packets received since start, per lidar id
+	std::map<uint16_t, uint64_t> getPacketCounters() const override;
+
+	//! Lidar health codes (HMS) that the operator should act on, e.g. "LIDAR 1 DIRTY"
+	std::vector<std::string> getHealthWarnings() const override;
+
 	// mandeye_utils::TimeStampProvider overrides ...
 	double getTimestamp() override;
 	double getSessionDuration() override;
@@ -65,6 +72,10 @@ private:
 	static constexpr std::chrono::seconds kDataFlowTimeout{2};
 	std::optional<uint64_t> m_sessionStart;
 
+	//! Point cloud packets per lidar id; counted in the SDK callback without a lock
+	static constexpr size_t kMaxLidars = 8;
+	std::array<std::atomic<uint64_t>, kMaxLidars> m_packetsPerLidar{};
+
 	static void saveTimeStamp(LivoxClient* client, uint64_t timestamp);
 	//! Multilovx support
 	mutable std::mutex m_lidarInfoMutex;
@@ -73,6 +84,8 @@ private:
 	std::unordered_map<uint32_t, LivoxLidarInfo> m_LivoxLidarInfo;
 	std::unordered_map<uint32_t, int32_t> m_LivoxLidarWorkMode;
 	std::unordered_map<uint32_t, int32_t> m_LivoxLidarTimeSync;
+	//! Latest HMS codes per handle (key 0x8011, 8 codes, 0 = none), from the periodic internal info query
+	std::unordered_map<uint32_t, std::array<uint32_t, 8>> m_hmsCodes;
 
 	std::unordered_map<uint32_t, uint64_t> m_handleToLastTimestamp;
 	std::unordered_map<uint32_t, std::string> m_handleToSerialNumber;

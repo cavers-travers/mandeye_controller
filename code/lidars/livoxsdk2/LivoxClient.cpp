@@ -2,7 +2,11 @@
 #include "fstream"
 #include "livox_lidar_api.h"
 #include "livox_lidar_def.h"
+#include <algorithm>
+#include <cstring>
+#include <iomanip>
 #include <iostream>
+#include <sstream>
 #include <thread>
 
 namespace mandeye
@@ -20,6 +24,35 @@ const std::unordered_map<int32_t, const char*> WorkModeToStr{
 	{-1, "FailedToGetWorkMode"},
 
 };
+
+//! Short text for a Livox HMS abnormal ID, or empty for codes that are only kept in the status report.
+//! Codes: https://livox-wiki-en.readthedocs.io/en/latest/tutorials/new_product/mid360/hms_code_mid360.html
+std::string hmsText(uint16_t abnormalId, uint8_t level)
+{
+	switch(abnormalId)
+	{
+	case 0x0104: // window dirty, point cloud less reliable
+		return "DIRTY";
+	case 0x0102: // environment temperature slightly high
+	case 0x0103: // environment temperature relatively high
+	case 0x0111: // internal component temperature
+	case 0x0112:
+	case 0x0114: // environment temperature high
+	case 0x0115: // environment temperature beyond the limit, lidar stopped
+		return "HOT";
+	case 0x0201: // scan module heating up after power-on: normal
+		return "";
+	default:
+		break;
+	}
+	if(level >= 3) // error or fatal
+	{
+		std::ostringstream s;
+		s << "FAULT " << std::hex << std::uppercase << std::setw(4) << std::setfill('0') << abnormalId;
+		return s.str();
+	}
+	return ""; // other warnings (time sync, upgrade, ...) only go to the status report
+}
 
 std::string ReplaceAll(std::string str, const std::string& from, const std::string& to)
 {
@@ -123,6 +156,27 @@ nlohmann::json LivoxClient::produceStatus()
 		arrayTimeSync.push_back(mode);
 	}
 	data["multi"]["timesyncmode"] = arrayTimeSync;
+
+	{
+		std::lock_guard<std::mutex> lcK(m_lidarInfoMutex);
+		auto arrayHms = nlohmann::json::array();
+		for(const auto& [handle, codes] : m_hmsCodes)
+		{
+			nlohmann::json lidar;
+			lidar["lidar"] = handleToLidarId(handle);
+			lidar["codes"] = nlohmann::json::array();
+			for(const uint32_t code : codes)
+			{
+				if(code == 0)
+					continue;
+				std::ostringstream s;
+				s << "0x" << std::hex << std::uppercase << std::setw(8) << std::setfill('0') << code;
+				lidar["codes"].push_back(s.str());
+			}
+			arrayHms.push_back(lidar);
+		}
+		data["multi"]["hms"] = arrayHms;
+	}
 
 	auto array = nlohmann::json::array();
 	for(auto& timestamp : m_handleToLastTimestamp)
@@ -269,6 +323,8 @@ void LivoxClient::PointCloudCallback(uint32_t handle, const uint8_t dev_type, Li
 		std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 	this_ptr->m_recivedPointMessages[handle]++;
 	const auto laser_id = this_ptr->handleToLidarId(handle);
+	if(laser_id < kMaxLidars)
+		this_ptr->m_packetsPerLidar[laser_id].fetch_add(1, std::memory_order_relaxed);
 	//  printf("point cloud handle: %u, data_num: %d, data_type: %d, length: %d, frame_counter: %d\n",
 	//         handle, data->dot_num, data->data_type, data->length, data->frame_cnt);
 
@@ -482,6 +538,15 @@ void LivoxClient::QueryInternalInfoCallback(livox_status status, uint32_t handle
 			std::lock_guard<std::mutex> lcK(this_ptr->m_lidarInfoMutex);
 			this_ptr->m_LivoxLidarTimeSync[handle] = static_cast<uint8_t>(kv->value[0]);
 		}
+		else if(kv->key == kKeyHmsCode)
+		{
+			std::array<uint32_t, 8> codes{};
+			std::memcpy(codes.data(), &(kv->value[0]), std::min<size_t>(kv->length, sizeof(codes)));
+			LivoxClient* this_ptr = (LivoxClient*)(client_data);
+			assert(this_ptr);
+			std::lock_guard<std::mutex> lcK(this_ptr->m_lidarInfoMutex);
+			this_ptr->m_hmsCodes[handle] = codes;
+		}
 		off += sizeof(uint16_t) * 2;
 		off += kv->length;
 	}
@@ -571,6 +636,41 @@ std::unordered_map<uint32_t, std::string> LivoxClient::getSerialNumberToLidarIdM
 		ret[id] = info.sn;
 	}
 	return ret;
+}
+
+std::map<uint16_t, uint64_t> LivoxClient::getPacketCounters() const
+{
+	std::lock_guard<std::mutex> lcK(m_lidarInfoMutex);
+	std::map<uint16_t, uint64_t> counters;
+	for(const auto& [handle, sn] : m_handleToSerialNumber)
+	{
+		const uint16_t id = handleToLidarId(handle);
+		if(id < kMaxLidars)
+			counters[id] = m_packetsPerLidar[id].load(std::memory_order_relaxed);
+	}
+	return counters;
+}
+
+std::vector<std::string> LivoxClient::getHealthWarnings() const
+{
+	std::lock_guard<std::mutex> lcK(m_lidarInfoMutex);
+	std::vector<std::string> warnings;
+	for(const auto& [handle, codes] : m_hmsCodes)
+	{
+		for(const uint32_t code : codes)
+		{
+			if(code == 0)
+				continue;
+			// Byte 3-2: abnormal ID, byte 0: level (1 info, 2 warning, 3 error, 4 fatal)
+			const std::string text = hmsText(static_cast<uint16_t>(code >> 16), static_cast<uint8_t>(code & 0xFF));
+			if(text.empty())
+				continue;
+			const std::string warning = "LIDAR " + std::to_string(handleToLidarId(handle)) + " " + text;
+			if(std::find(warnings.begin(), warnings.end(), warning) == warnings.end())
+				warnings.push_back(warning);
+		}
+	}
+	return warnings;
 }
 
 uint16_t LivoxClient::handleToLidarId(uint32_t handle) const

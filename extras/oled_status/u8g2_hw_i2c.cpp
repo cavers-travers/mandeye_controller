@@ -9,6 +9,7 @@ static U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, /* reset=*/
 
 #include "../utils/ExtrasUtils.h"
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <filesystem>
 #include <iomanip>
@@ -25,11 +26,13 @@ namespace state
 {
 std::mutex stateMutex;
 std::string modeName;
-uint64_t timestamp{0};
 std::string continuousScanTarget;
 std::string stopScanTarget;
 int decimationStep{0}; // 0 until the controller has saved a LAZ
 uint64_t pointsCount{0};
+std::string errorReason;
+std::vector<std::string> warnings;
+double minFreeMb{0};
 } // namespace state
 
 struct FileGroupStats
@@ -41,8 +44,8 @@ struct FileGroupStats
 
 struct ScanStats
 {
-	FileGroupStats lidar; // .laz in root
-	FileGroupStats imu; // .csv in root
+	int lazCount = 0;
+	int lastLaz = -1; // number in the name of the newest lidarNNNN.laz
 	std::vector<FileGroupStats> cameras; // one per CAMERA* dir
 	std::vector<FileGroupStats> leptons; // one per LEPTON* dir
 };
@@ -60,8 +63,18 @@ static void accumulateDir(const fs::path& dir, FileGroupStats& g)
 	}
 }
 
+// "lidar0042.laz" -> 42, anything else -> -1
+static int lazNumber(const fs::path& file)
+{
+	const std::string stem = file.stem().string();
+	const std::string digits = stem.size() > 5 && stem.rfind("lidar", 0) == 0 ? stem.substr(5) : "";
+	if(digits.empty() || digits.size() > 9 || !std::all_of(digits.begin(), digits.end(), [](unsigned char c) { return std::isdigit(c); }))
+		return -1;
+	return std::stoi(digits);
+}
+
 // The drive can disappear while it is scanned, so every filesystem call here reports errors instead of throwing.
-static ScanStats scanDirectory(const std::string& path)
+static ScanStats scanDirectory(const std::string& path, bool withCameras)
 {
 	ScanStats stats;
 	std::error_code ec;
@@ -73,20 +86,13 @@ static ScanStats scanDirectory(const std::string& path)
 		const auto& entry = *it;
 		if(entry.is_regular_file(ec))
 		{
-			const auto ext = entry.path().extension().string();
-			const auto size_mb = static_cast<double>(entry.file_size(ec)) / (1024.0 * 1024.0);
-			if(ext == ".laz")
+			if(entry.path().extension() == ".laz")
 			{
-				stats.lidar.count++;
-				stats.lidar.megabytes += size_mb;
-			}
-			else if(ext == ".csv")
-			{
-				stats.imu.count++;
-				stats.imu.megabytes += size_mb;
+				stats.lazCount++;
+				stats.lastLaz = std::max(stats.lastLaz, lazNumber(entry.path()));
 			}
 		}
-		else if(entry.is_directory(ec))
+		else if(withCameras && entry.is_directory(ec))
 		{
 			const auto dirname = entry.path().filename().string();
 			if(dirname.rfind("CAMERA", 0) == 0)
@@ -129,16 +135,50 @@ static std::string shortMode(const std::string& mode)
 		{"STOP_SCAN_IN_INITIAL_PROGRESS", "STOPSCAN HOLD"},
 		{"STOP_SCAN_IN_PROGRESS", "STOPSCAN"},
 		{"STOPING_STOP_SCAN", "STOPSCAN SAVING"},
-		{"LIDAR_ERROR", "LIDAR ERROR"},
-		{"USB_IO_ERROR", "USB ERROR"},
+		{"LIDAR_ERROR", "LIDAR INIT ERROR"},
+		{"USB_IO_ERROR", "USB DRIVE ERROR"},
 	};
 	const auto it = names.find(mode);
-	return it != names.end() ? it->second : mode.substr(0, 15);
+	return it != names.end() ? it->second : mode.substr(0, 21);
 }
 
-static bool isTimedMode(const std::string& mode)
+static bool isError(const std::string& mode)
 {
-	return mode == "SCANNING" || mode == "STOP_SCAN_IN_PROGRESS";
+	return mode == "LIDAR_ERROR" || mode == "USB_IO_ERROR";
+}
+
+// States of a continuous recording, from the button press until the last chunk is being saved.
+static bool isRecording(const std::string& mode)
+{
+	return mode == "STARTING_SCAN" || mode == "SCANNING" || mode == "STOPPING_STAGE_1" || mode == "STOPPING_STAGE_2";
+}
+
+// hh.mm.ss
+static std::string clockText(int64_t seconds)
+{
+	std::ostringstream s;
+	s << std::setfill('0') << std::setw(2) << seconds / 3600 << '.' << std::setw(2) << seconds / 60 % 60 << '.' << std::setw(2) << seconds % 60;
+	return s.str();
+}
+
+// Free space in at most 4 characters: 950M, 9.5G, 512G, 1.2T, 12T
+static std::string sizeText(double bytes)
+{
+	std::ostringstream s;
+	const double mb = bytes / (1024.0 * 1024.0);
+	const double gb = mb / 1024.0;
+	const double tb = gb / 1024.0;
+	if(mb < 999.5)
+		s << std::fixed << std::setprecision(0) << mb << 'M';
+	else if(gb < 9.95)
+		s << std::fixed << std::setprecision(1) << gb << 'G';
+	else if(gb < 999.5)
+		s << std::fixed << std::setprecision(0) << gb << 'G';
+	else if(tb < 9.95)
+		s << std::fixed << std::setprecision(1) << tb << 'T';
+	else
+		s << std::fixed << std::setprecision(0) << tb << 'T';
+	return s.str();
 }
 
 void clientThread()
@@ -146,8 +186,6 @@ void clientThread()
 	namespace keys = mandeye::extras::keys;
 	mandeye::extras::startZeroMQListener([](const nlohmann::json& j) {
 		std::lock_guard<std::mutex> lck(state::stateMutex);
-		if(j.contains(keys::TIME))
-			state::timestamp = j[keys::TIME].get<uint64_t>();
 		if(j.contains(keys::MODE))
 			state::modeName = j[keys::MODE].get<std::string>();
 		if(j.contains(keys::CONTINUOUS_SCAN_DIRECTORY))
@@ -158,6 +196,12 @@ void clientThread()
 			state::decimationStep = j[keys::DECIMATION].get<int>();
 		if(j.contains(keys::POINTS))
 			state::pointsCount = j[keys::POINTS].get<uint64_t>();
+		if(j.contains(keys::ERROR_REASON))
+			state::errorReason = j[keys::ERROR_REASON].get<std::string>();
+		if(j.contains(keys::WARNINGS))
+			state::warnings = j[keys::WARNINGS].get<std::vector<std::string>>();
+		if(j.contains(keys::MIN_FREE_MB))
+			state::minFreeMb = j[keys::MIN_FREE_MB].get<double>();
 	});
 }
 
@@ -173,61 +217,131 @@ int main(void)
 	// Five lines of the 6x10 font fit on 64 pixels.
 	constexpr int LINE_H = 12;
 	constexpr int Y0 = 10;
+	// The remaining time is shown once the write rate has been measured this long.
+	constexpr auto RATE_MIN_TIME = std::chrono::seconds(30);
 
-	std::string timedMode;
-	auto timedSince = std::chrono::steady_clock::now();
+	using Clock = std::chrono::steady_clock;
+	std::string lastMode;
+	auto modeSince = Clock::now();
+	bool recording = false;
+	auto recordingStart = Clock::now();
+	int64_t recordingSeconds = 0; // stays on the panel after the recording ends
+	double freeAtStart = -1;
+	double bytesPerSecond = 0; // write rate of the current or last recording, 0 = unknown
+	uint64_t tick = 0;
 
-	for(;;)
+	for(;; ++tick)
 	{
-		std::string mode, continuousPath, stopScanPath;
-		uint64_t timestamp;
+		std::string mode, continuousPath, stopScanPath, errorReason;
+		std::vector<std::string> warnings;
 		int decimation;
 		uint64_t points;
+		double minFreeMb;
 		{
 			std::lock_guard<std::mutex> lck(state::stateMutex);
 			mode = state::modeName;
 			continuousPath = state::continuousScanTarget;
 			stopScanPath = state::stopScanTarget;
-			timestamp = state::timestamp;
 			decimation = state::decimationStep;
 			points = state::pointsCount;
+			errorReason = state::errorReason;
+			warnings = state::warnings;
+			minFreeMb = state::minFreeMb;
 		}
 
-		// Recording time is measured here, from the moment the panel sees the recording start.
-		const auto now = std::chrono::steady_clock::now();
-		if(mode != timedMode)
+		const auto now = Clock::now();
+		if(mode != lastMode)
 		{
-			timedMode = mode;
-			timedSince = now;
+			lastMode = mode;
+			modeSince = now;
 		}
 
-		const ScanStats stats = scanDirectory(continuousPath);
-		const ScanStats stopScans = scanDirectory(stopScanPath);
+		// Free space on the recording drive
+		double freeBytes = -1;
+		{
+			std::error_code ec;
+			const auto space = fs::space(continuousPath.empty() ? stopScanPath : continuousPath, ec);
+			if(!ec && !(continuousPath.empty() && stopScanPath.empty()))
+				freeBytes = static_cast<double>(space.available);
+		}
 
-		std::ostringstream l1, l2, l3, l4, l5;
-		// Line 1: state, and the elapsed time while recording or stop scanning
+		// Recording time and the average write rate since the recording started
+		if(isRecording(mode))
+		{
+			if(!recording)
+			{
+				recording = true;
+				recordingStart = now;
+				freeAtStart = freeBytes;
+			}
+			recordingSeconds = std::chrono::duration_cast<std::chrono::seconds>(now - recordingStart).count();
+			if(now - recordingStart >= RATE_MIN_TIME && freeAtStart > 0 && freeBytes >= 0 && freeAtStart > freeBytes)
+				bytesPerSecond = (freeAtStart - freeBytes) / std::chrono::duration<double>(now - recordingStart).count();
+		}
+		else
+		{
+			recording = false;
+		}
+
+		const ScanStats scan = scanDirectory(continuousPath, true);
+		const ScanStats stopScans = scanDirectory(stopScanPath, false);
+
+		std::ostringstream l1, l2, l3, l4;
+		// Line 1: state; the stop scan shows how long it has been recording
 		l1 << shortMode(mode);
-		if(isTimedMode(mode))
+		if(mode == "STOP_SCAN_IN_PROGRESS")
 		{
-			const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - timedSince).count();
+			const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - modeSince).count();
 			l1 << ' ' << std::setfill('0') << std::setw(2) << elapsed / 60 << ':' << std::setw(2) << elapsed % 60;
 		}
-		// Line 2: files of this session's continuous scan, and saved stop scans
-		l2 << "LAZ:" << stats.lidar.count << " CSV:" << stats.imu.count << " SS:" << stopScans.lidar.count;
-		// Line 3: decimation step and point count of the last saved LAZ (1 = every point kept)
-		if(decimation > 0)
-			l3 << "DEC:" << decimation << " PTS:" << std::fixed << std::setprecision(2) << points / 1e6 << 'M';
+		// Line 2: the reason of an error, or T recording time, R time left on the drive, free space
+		if(isError(mode))
+		{
+			l2 << errorReason;
+		}
 		else
-			l3 << "DEC:- PTS:-";
-		// Line 4: lidar time; without PPS/PTP sync Livox counts seconds since its own power-on
-		const uint64_t lidarSeconds = timestamp / 1000000000ULL;
-		l4 << "T:" << lidarSeconds << (lidarSeconds > 0 && lidarSeconds < 1000000000ULL ? " NO SYNC" : "");
-		// Line 5: cameras and thermal cameras: file count/size in MB
-		for(const auto* group : {&stats.cameras, &stats.leptons})
+		{
+			l2 << 'T' << clockText(recordingSeconds) << ' ';
+			const double usableBytes = freeBytes - minFreeMb * 1024.0 * 1024.0;
+			if(bytesPerSecond > 0 && freeBytes >= 0)
+			{
+				const auto left = static_cast<int64_t>(std::max(0.0, usableBytes) / bytesPerSecond);
+				if(left >= 100 * 3600)
+					l2 << "R>99h ";
+				else
+					l2 << 'R' << clockText(left).substr(0, 5);
+			}
+			else
+			{
+				l2 << "R--.--";
+			}
+			l2 << ' ' << (freeBytes >= 0 ? sizeText(freeBytes) : "---");
+		}
+		// Line 3: number of the newest LAZ file of this recording session, and saved stop scans
+		l3 << "LAZ:";
+		if(scan.lastLaz >= 0)
+			l3 << std::setfill('0') << std::setw(4) << scan.lastLaz;
+		else
+			l3 << '-';
+		l3 << " SS:" << stopScans.lazCount;
+		// Line 4: decimation step and point count of the last saved LAZ (1 = every point kept)
+		if(decimation > 0)
+			l4 << "DEC:" << decimation << " PTS:" << std::fixed << std::setprecision(2) << points / 1e6 << 'M';
+		else
+			l4 << "DEC:- PTS:-";
+		// Line 5: warnings, each for 2 s in turn with the cameras (file count/size in MB)
+		std::ostringstream cameras;
+		for(const auto* group : {&scan.cameras, &scan.leptons})
 			for(const auto& g : *group)
-				l5 << g.label << ':' << g.count << '/' << std::fixed << std::setprecision(0) << g.megabytes << "M ";
-		const std::string lines[] = {l1.str(), l2.str(), l3.str(), l4.str(), l5.str()};
+				cameras << g.label << ':' << g.count << '/' << std::fixed << std::setprecision(0) << g.megabytes << "M ";
+		std::vector<std::string> line5Items;
+		for(const auto& warning : warnings)
+			line5Items.push_back("!" + warning);
+		if(!cameras.str().empty() || line5Items.empty())
+			line5Items.push_back(cameras.str());
+		const std::string l5 = line5Items[(tick / 2) % line5Items.size()];
 
+		const std::string lines[] = {l1.str(), l2.str(), l3.str(), l4.str(), l5};
 		u8g2.clearBuffer();
 		int y = Y0;
 		for(const auto& line : lines)

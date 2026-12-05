@@ -14,6 +14,9 @@ constexpr const char* TIME = "time";
 constexpr const char* STOP_SCAN_DIRECTORY = "stopScanDirectory";
 constexpr const char* DECIMATION = "decimation";
 constexpr const char* POINTS = "points";
+constexpr const char* ERROR_REASON = "errorReason";
+constexpr const char* WARNINGS = "warnings";
+constexpr const char* MIN_FREE_MB = "minFreeMb";
 constexpr const char* MODE_SCANNING = "SCANNING";
 constexpr const char* MODE_STOPPING = "STOPPING";
 } // namespace keys

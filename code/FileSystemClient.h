@@ -32,7 +32,8 @@ public:
 
 	//! The repository is a writable directory on its own filesystem, not a bare mount point on the system disk.
 	//! Without the recording drive /media/usb is an empty directory on the SD card; writing there would fill it.
-	bool IsRecordingDriveReady(std::string& reason);
+	//! shortReason, if given, gets "NO DRIVE" or "READ ONLY" for the OLED.
+	bool IsRecordingDriveReady(std::string& reason, std::string* shortReason = nullptr);
 
 	std::vector<std::string> GetDirectories();
 

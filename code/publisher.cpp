@@ -44,6 +44,9 @@ void Publisher::worker()
 			data["mode"] = m_mode;
 			data["decimation"] = m_lastDecimationStep;
 			data["points"] = m_lastPointsCount;
+			data["errorReason"] = m_errorReason;
+			data["warnings"] = m_warnings;
+			data["minFreeMb"] = m_minFreeMb;
 			m_lastTime = time;
 		}
 		else
@@ -74,6 +77,21 @@ void Publisher::SetLastLaz(int decimationStep, uint64_t pointsCount)
 	std::unique_lock<std::mutex> lock(m_mutex);
 	m_lastDecimationStep = decimationStep;
 	m_lastPointsCount = pointsCount;
+}
+void Publisher::SetErrorReason(const std::string& reason)
+{
+	std::unique_lock<std::mutex> lock(m_mutex);
+	m_errorReason = reason;
+}
+void Publisher::SetWarnings(const std::vector<std::string>& warnings)
+{
+	std::unique_lock<std::mutex> lock(m_mutex);
+	m_warnings = warnings;
+}
+void Publisher::SetMinFreeMb(float minFreeMb)
+{
+	std::unique_lock<std::mutex> lock(m_mutex);
+	m_minFreeMb = minFreeMb;
 }
 
 } // namespace mandeye

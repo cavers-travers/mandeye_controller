@@ -1,10 +1,15 @@
 
+#include <algorithm>
 #include <chrono>
+#include <initializer_list>
+#include <map>
+#include <mutex>
 #include <nlohmann/json.hpp>
 #include <ostream>
 #include <stdint.h>
 #include <thread>
 #include <tuple>
+#include <vector>
 
 #include "save_data.h"
 #include "save_laz.h"
@@ -58,6 +63,55 @@ bool disableBuzzer = false;
 std::string lidarSDKToUse;
 hardware::DeviceConfig device;
 std::atomic<mandeye::States> app_state{mandeye::States::WAIT_FOR_RESOURCES};
+
+//! Free space recording keeps on the drive. Below it recording stops and the drive counts as full.
+constexpr float kMinFreeMb = 1024.f;
+//! A lidar whose packet rate drops below this share of its usual rate is reported as DATA LOW.
+constexpr double kDataLowRatio = 0.7;
+//! The warning buzzer sounds once per this period while a warning lasts.
+constexpr std::chrono::seconds kWarningBeepPeriod{20};
+
+std::mutex problemsMutex;
+std::string errorReason; //! Short reason of LIDAR_ERROR or USB_IO_ERROR, shown on the OLED
+std::string lidarErrorReason; //! Why isLidarError was set
+std::vector<std::string> activeWarnings; //! Problems that do not stop recording
+
+void setErrorReason(const std::string& reason)
+{
+	{
+		std::lock_guard<std::mutex> lock(problemsMutex);
+		if(errorReason == reason)
+			return;
+		errorReason = reason;
+	}
+	if(publisherPtr)
+		publisherPtr->SetErrorReason(reason);
+	if(!reason.empty())
+		std::cerr << "Error reason: " << reason << std::endl;
+}
+
+//! Marks the lidar as failed; the first reason is kept.
+void flagLidarError(const std::string& reason)
+{
+	{
+		std::lock_guard<std::mutex> lock(problemsMutex);
+		if(lidarErrorReason.empty())
+			lidarErrorReason = reason;
+	}
+	isLidarError.store(true);
+}
+
+std::string getLidarErrorReason()
+{
+	std::lock_guard<std::mutex> lock(problemsMutex);
+	return lidarErrorReason;
+}
+
+bool isDriveFull()
+{
+	const float freeMb = fileSystemClientPtr ? fileSystemClientPtr->CheckAvailableSpace() : -1.f;
+	return freeMb >= 0 && freeMb < kMinFreeMb;
+}
 
 using json = nlohmann::json;
 
@@ -157,6 +211,11 @@ std::string produceReport(bool reportUSB = true, const LazStats* saving = nullpt
 		j["state"] = StatesToString.at(app_state);
 		j["lastLazStatus"] = (saving ? *saving : lastFileSaveStats).produceStatus();
 		j["lastSaveError"] = lastSaveError;
+	}
+	{
+		std::lock_guard<std::mutex> lock(problemsMutex);
+		j["errorReason"] = errorReason;
+		j["warnings"] = activeWarnings;
 	}
 
 	std::ostringstream s;
@@ -302,6 +361,7 @@ bool saveChunk(const ScanChunk& data, const std::string& directory, int chunk)
 		lastFileSaveStats = LazStats{};
 		app_state = States::USB_IO_ERROR;
 		std::cerr << "Scan write failed: " << lastSaveError << std::endl;
+		setErrorReason(isDriveFull() ? "DRIVE FULL" : "WRITE FAILED");
 		return false;
 	}
 	if(device.operation.beepOnLaz && !disableBuzzer)
@@ -323,11 +383,31 @@ void stateWatcher()
 	// The controller starts without the recording drive and signals USB_IO_ERROR until one is mounted,
 	// so an operator always gets LED/buzzer feedback instead of a silent scanner.
 	bool benchmarked = false;
-	auto prepareStorage = [&]() {
-		std::string reason;
-		if(!fileSystemClientPtr || !fileSystemClientPtr->IsRecordingDriveReady(reason))
+	// USB_IO_ERROR resumes by itself only when the drive was missing or full; a write error on a drive
+	// with free space keeps USB_IO_ERROR until the operator checks the drive and restarts.
+	bool waitingForDrive = false;
+	// Returns a short reason when the drive cannot take a recording, empty when it can.
+	auto driveProblem = [&]() -> std::string {
+		std::string reason, shortReason;
+		if(!fileSystemClientPtr)
+			return "NO DRIVE";
+		if(!fileSystemClientPtr->IsRecordingDriveReady(reason, &shortReason))
 		{
 			std::cerr << "Recording drive not ready: " << reason << std::endl;
+			return shortReason;
+		}
+		if(isDriveFull())
+		{
+			std::cerr << "Recording drive has less than " << kMinFreeMb << " MB free" << std::endl;
+			return "DRIVE FULL";
+		}
+		return "";
+	};
+	auto prepareStorage = [&]() {
+		if(const auto problem = driveProblem(); !problem.empty())
+		{
+			setErrorReason(problem);
+			waitingForDrive = true;
 			return false;
 		}
 		int id_manifest = 0;
@@ -336,6 +416,7 @@ void stateWatcher()
 		if(!fileSystemClientPtr->CreateDirectoryForStopScans(stopScanDirectory, id_manifest) || stopScanDirectory.empty() ||
 		   !fileSystemClientPtr->CreateDirectoryForContinousScanning(continousScanDirectory, id_manifest))
 		{
+			setErrorReason("CANNOT WRITE");
 			return false;
 		}
 		chunkNumber = 0;
@@ -353,23 +434,36 @@ void stateWatcher()
 		}
 		return true;
 	};
-	// Only a missing drive is resumed automatically; a write error on a present drive keeps USB_IO_ERROR
-	// until the operator checks the drive and restarts.
-	bool driveMissing = false;
-	auto checkDriveMissing = [&]() {
-		std::string reason;
-		if(!driveMissing && fileSystemClientPtr && !fileSystemClientPtr->IsRecordingDriveReady(reason))
+	// Returns true while waiting for a drive that was missing or full.
+	auto checkDrive = [&]() {
+		if(!waitingForDrive)
 		{
-			std::cerr << "Recording drive missing: " << reason << std::endl;
-			driveMissing = true;
+			if(const auto problem = driveProblem(); !problem.empty())
+			{
+				setErrorReason(problem);
+				waitingForDrive = true;
+			}
 		}
-		return driveMissing;
+		return waitingForDrive;
 	};
 	if(!prepareStorage())
 	{
-		checkDriveMissing();
 		app_state = States::USB_IO_ERROR;
 	}
+	bool stoppingForFullDrive = false;
+	// Errors: buzzer and the given LEDs 1 s on, 1 s off, for as long as the error lasts.
+	auto errorSignal = [&](std::initializer_list<hardware::LED> leds) {
+		for(auto led : {hardware::LED::LED_GPIO_STOP_SCAN, hardware::LED::LED_GPIO_COPY_DATA, hardware::LED::LED_GPIO_CONTINOUS_SCANNING})
+			mandeye::gpioClientPtr->setLed(led, std::find(leds.begin(), leds.end(), led) != leds.end());
+		if(!disableBuzzer)
+			mandeye::gpioClientPtr->beep({1000});
+		else
+			std::this_thread::sleep_for(1000ms);
+		mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_STOP_SCAN, false);
+		mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_COPY_DATA, false);
+		mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_CONTINOUS_SCANNING, false);
+		std::this_thread::sleep_for(1000ms);
+	};
 	bool resourcesChecked = false;
 	auto lastDriveCheck = std::chrono::steady_clock::now();
 
@@ -390,19 +484,8 @@ void stateWatcher()
 		{
 			if(mandeye::gpioClientPtr)
 			{
-				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_STOP_SCAN, false);
-				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_COPY_DATA, false);
-				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_CONTINOUS_SCANNING, false);
-				std::this_thread::sleep_for(1000ms);
-				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_STOP_SCAN, true);
-				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_COPY_DATA, false);
-				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_CONTINOUS_SCANNING, true);
-				std::this_thread::sleep_for(1000ms);
+				errorSignal({hardware::LED::LED_GPIO_STOP_SCAN, hardware::LED::LED_GPIO_CONTINOUS_SCANNING});
 				std::cout << "app_state == States::LIDAR_ERROR" << std::endl;
-				if(!disableBuzzer)
-				{
-					mandeye::gpioClientPtr->beep({2000, 100, 2000, 100, 2000, 100, 10000});
-				}
 			}
 		}
 		if(app_state == States::USB_IO_ERROR)
@@ -414,25 +497,15 @@ void stateWatcher()
 			}
 			if(mandeye::gpioClientPtr)
 			{
-				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_STOP_SCAN, false);
-				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_COPY_DATA, false);
-				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_CONTINOUS_SCANNING, false);
-				std::this_thread::sleep_for(1000ms);
-				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_STOP_SCAN, false);
-				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_COPY_DATA, true);
-				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_CONTINOUS_SCANNING, false);
-				std::this_thread::sleep_for(1000ms);
+				errorSignal({hardware::LED::LED_GPIO_COPY_DATA});
 				std::cout << "app_state == States::USB_IO_ERROR" << std::endl;
-				if(!disableBuzzer)
-				{
-					mandeye::gpioClientPtr->beep({2000, 100, 2000, 100, 2000, 100, 5000});
-				}
 			}
-			// Resume by itself once a missing recording drive is mounted again (fstab mounts it on insertion).
-			if(checkDriveMissing() && prepareStorage())
+			// Resume by itself once a missing or full drive is replaced (fstab mounts it on insertion).
+			if(checkDrive() && prepareStorage())
 			{
 				std::cout << "Recording drive ready, leaving USB_IO_ERROR" << std::endl;
-				driveMissing = false;
+				waitingForDrive = false;
+				setErrorReason("");
 				usbErrorObservations = 0;
 				lastDriveCheck = std::chrono::steady_clock::now();
 				app_state = resourcesChecked ? States::IDLE : States::WAIT_FOR_RESOURCES;
@@ -464,7 +537,7 @@ void stateWatcher()
 			if(!isLidarDatFlow)
 			{
 				std::cout << "Lidar data is not flowing, even after wait, going into failed mode" << std::endl;
-				isLidarError.store(true);
+				flagLidarError("NO LIDAR DATA");
 			}
 			// check if lidar
 			if(device.operation.waitForLidarSync)
@@ -482,7 +555,7 @@ void stateWatcher()
 				if(!isLidarSynced)
 				{
 					std::cout << "Lidar not synced even after waiting, going into failed mode " << std::endl;
-					isLidarError.store(true);
+					flagLidarError("NO TIME SYNC");
 				}
 			}
 
@@ -506,6 +579,7 @@ void stateWatcher()
 		{
 			if(isLidarError)
 			{
+				setErrorReason(getLidarErrorReason());
 				app_state = States::LIDAR_ERROR;
 			}
 			if(gpioClientPtr)
@@ -519,7 +593,7 @@ void stateWatcher()
 			if(app_state == States::IDLE && now - lastDriveCheck > 2s)
 			{
 				lastDriveCheck = now;
-				if(checkDriveMissing())
+				if(checkDrive())
 				{
 					app_state = States::USB_IO_ERROR;
 				}
@@ -591,7 +665,17 @@ void stateWatcher()
 				chunkStart = std::chrono::steady_clock::now();
 
 				if(saveChunk(retrieveChunk(false), continousScanDirectory, chunkNumber))
+				{
 					++chunkNumber;
+					// Stop in an orderly way while the last chunk still fits, instead of failing mid-write.
+					if(isDriveFull())
+					{
+						std::cerr << "Recording drive is full, stopping the recording" << std::endl;
+						std::lock_guard<std::mutex> lock(gestureMutex);
+						stoppingForFullDrive = true;
+						app_state = States::STOPPING;
+					}
+				}
 				else
 					stopLogging();
 				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_COPY_DATA, false);
@@ -670,6 +754,13 @@ void stateWatcher()
 				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_COPY_DATA, false);
 				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_STOP_SCAN, false);
 				app_state = States::IDLE;
+				if(stoppingForFullDrive)
+				{
+					stoppingForFullDrive = false;
+					waitingForDrive = true;
+					setErrorReason("DRIVE FULL");
+					app_state = States::USB_IO_ERROR;
+				}
 			}
 		}
 		else if(app_state == States::STARTING_STOP_SCAN)
@@ -729,6 +820,83 @@ void stateWatcher()
 			{
 				app_state = States::STOPING_STOP_SCAN;
 			}
+		}
+	}
+}
+
+//! Watches the lidars while the scanner runs and keeps the list of warnings: problems that do not stop
+//! recording. While a warning lasts the buzzer sounds 1 s every kWarningBeepPeriod.
+void healthWatcher()
+{
+	using namespace std::chrono_literals;
+	using Clock = std::chrono::steady_clock;
+	constexpr auto kRateWindow = 5s;
+
+	std::map<uint16_t, uint64_t> lastCounters;
+	std::map<uint16_t, double> usualRate; // packets per second, the best seen for each lidar
+	std::map<uint16_t, int> lowWindows; // consecutive windows below kDataLowRatio
+	std::vector<std::string> rateWarnings;
+	auto lastSample = Clock::now();
+	auto lastBeep = Clock::now() - kWarningBeepPeriod;
+	std::vector<std::string> published;
+
+	while(isRunning)
+	{
+		std::this_thread::sleep_for(500ms);
+		if(!lidarClientPtr)
+			continue;
+		const auto now = Clock::now();
+
+		// A lidar sends packets at a fixed rate whatever it sees, so a lower rate means lost data.
+		if(now - lastSample >= kRateWindow)
+		{
+			const double seconds = std::chrono::duration<double>(now - lastSample).count();
+			const auto counters = lidarClientPtr->getPacketCounters();
+			rateWarnings.clear();
+			for(const auto& [id, count] : counters)
+			{
+				const auto previous = lastCounters.find(id);
+				if(previous == lastCounters.end() || count < previous->second)
+					continue;
+				const double rate = double(count - previous->second) / seconds;
+				double& usual = usualRate[id];
+				usual = std::max(usual, rate);
+				const std::string lidar = "LIDAR " + std::to_string(id);
+				if(rate == 0 && usual > 0)
+					rateWarnings.push_back(lidar + " NO DATA");
+				// Two windows in a row, so one slow moment of the Raspberry does not raise a warning.
+				else if(rate < kDataLowRatio * usual && ++lowWindows[id] >= 2)
+					rateWarnings.push_back(lidar + " DATA LOW");
+				if(rate >= kDataLowRatio * usual)
+					lowWindows[id] = 0;
+			}
+			lastCounters = counters;
+			lastSample = now;
+		}
+
+		std::vector<std::string> warnings = rateWarnings;
+		for(const auto& warning : lidarClientPtr->getHealthWarnings())
+			warnings.push_back(warning);
+		if(warnings != published)
+		{
+			published = warnings;
+			{
+				std::lock_guard<std::mutex> lock(problemsMutex);
+				activeWarnings = warnings;
+			}
+			if(publisherPtr)
+				publisherPtr->SetWarnings(warnings);
+			for(const auto& warning : warnings)
+				std::cerr << "Warning: " << warning << std::endl;
+		}
+
+		// Errors have their own continuous signal; WAIT_FOR_RESOURCES is still checking the lidars.
+		const States state = app_state;
+		const bool quiet = state == States::LIDAR_ERROR || state == States::USB_IO_ERROR || state == States::WAIT_FOR_RESOURCES;
+		if(!warnings.empty() && !quiet && gpioClientPtr && !disableBuzzer && now - lastBeep >= kWarningBeepPeriod)
+		{
+			lastBeep = now;
+			gpioClientPtr->beep({1000}); // blocks only this thread
 		}
 	}
 }
@@ -841,7 +1009,7 @@ try
 	const bool sim = utils::getEnvBool("MANDEYE_GPIO_SIM", MANDEYE_GPIO_SIM);
 	mandeye::gpioClientPtr = std::make_shared<mandeye::GpioClient>(mandeye::device, sim);
 	if(!mandeye::lidarClientPtr->startListener(utils::getEnvString("MANDEYE_LIVOX_LISTEN_IP", MANDEYE_LIVOX_LISTEN_IP)))
-		mandeye::isLidarError.store(true);
+		mandeye::flagLidarError("SDK/NETWORK FAIL");
 
 	if(mandeye::device.gnss)
 	{
@@ -855,6 +1023,7 @@ try
 		mandeye::gnssClientPtr->startListener(gnss.uart, static_cast<LibSerial::BaudRate>(hardware::serialSpeed(gnss.baud)));
 	}
 	mandeye::publisherPtr = std::make_shared<mandeye::Publisher>(mandeye::lidarClientPtr);
+	mandeye::publisherPtr->SetMinFreeMb(mandeye::kMinFreeMb);
 
 	for(int i = 0; i < 3; i++)
 	{
@@ -876,6 +1045,7 @@ try
 	server.setHandler(Http::make_handler<PistacheServerHandler>());
 	server.serveThreaded();
 	std::thread thStateMachine(mandeye::stateWatcher);
+	std::thread thHealth(mandeye::healthWatcher);
 #ifdef TRACY_ENABLE
 	std::thread thProfile([]() {
 		while(mandeye::isRunning)
@@ -916,6 +1086,7 @@ try
 
 	server.shutdown();
 	thStateMachine.join();
+	thHealth.join();
 #ifdef TRACY_ENABLE
 	thProfile.join();
 #endif

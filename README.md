@@ -72,7 +72,7 @@ The package identifies itself as `mandeye-multisensor`, architecture `arm64`. Re
    sudo mandeye-activate
    ```
 
-   For a different recording mount, pass its absolute path with `sudo mandeye-activate --repo /path/to/recordings`. Check the reported mount source, service account and executable. The controller starts without the drive. While the directory is not a writable drive separate from the system disk, it reports `USB_IO_ERROR` (write LED and an almost continuous buzzer). It resumes by itself when the drive is mounted, also after the drive is pulled while idle.
+   For a different recording mount, pass its absolute path with `sudo mandeye-activate --repo /path/to/recordings`. Check the reported mount source, service account and executable. The controller starts without the drive. While the directory is not a writable drive separate from the system disk, it reports `USB_IO_ERROR` with the reason `NO DRIVE` (write LED and buzzer, 1 s on and 1 s off). It resumes by itself when the drive is mounted, also after the drive is pulled while idle.
 
    Activation starts the controller, enables it at boot and starts the configured PPS services. If it reports a device permission error, use `id` and `ls -l` on the named device to check group access. For devices owned by `gpio` or `dialout`, an administrator can grant the operator access with `sudo usermod -aG <group> "$(id -un)"` from that account. Log in again before the wiring demos. After correcting an error, repeat activation. Continue with [your first scan](#record-and-open-your-first-scan).
 
@@ -140,6 +140,32 @@ Change the local `operation` settings independently of the wiring. To change PPS
 | `stop_presses` | Set the continuous button to one press or three presses to end a recording. The web panel uses one Stop Record command. |
 | `beep_on_laz` | Sound the buzzer after a successful LAZ write. |
 | `restart_on_usb_error` | Exit on the third observation of `USB_IO_ERROR`, allowing the controller's systemd restart policy to take effect. |
+
+### Errors and warnings
+
+An error stops the scanner. Its LEDs and the buzzer go 1 s on, 1 s off, for as long as it lasts. `/json/status` and the OLED give the reason in `errorReason`.
+
+| State | `errorReason` | Cause |
+|---|---|---|
+| `LIDAR_ERROR` | `SDK/NETWORK FAIL` | The lidar driver could not start, e.g. the listen IP is not on this computer. |
+| `LIDAR_ERROR` | `NO LIDAR DATA` | No point data within 60 s of startup. |
+| `LIDAR_ERROR` | `NO TIME SYNC` | `wait_for_lidar_sync` is set and the lidars did not report synchronization within 60 s. |
+| `USB_IO_ERROR` | `NO DRIVE` | No recording drive is mounted. Clears when one is. |
+| `USB_IO_ERROR` | `READ ONLY` | The drive is mounted but not writable. |
+| `USB_IO_ERROR` | `DRIVE FULL` | Less than 1 GB is free. A recording stops in an orderly way, with its last chunk saved, when free space falls below this. Clears when a drive with space is mounted. |
+| `USB_IO_ERROR` | `CANNOT WRITE`, `WRITE FAILED` | The session directories could not be created, or a file could not be written. Check the drive and restart. |
+
+A warning does not stop recording. The buzzer sounds for 1 s every 20 s while one lasts, except during an error and the startup lidar check. `/json/status` lists them in `warnings`; lidars are numbered as in `lidarNNNN.sn`.
+
+| Warning | Cause |
+|---|---|
+| `LIDAR n NO DATA` | The lidar sent no point packets for 5 s. |
+| `LIDAR n DATA LOW` | For 10 s the lidar's packet rate stayed below 70 % of its usual rate. A lidar sends packets at a fixed rate whatever it sees, so this means lost data: a cable, the switch or an overloaded computer. |
+| `LIDAR n DIRTY` | The lidar reports a dirty window (Livox health code 0x0104). Clean it. |
+| `LIDAR n HOT` | The lidar reports a high temperature (Livox health codes 0x0102, 0x0103, 0x0111, 0x0112, 0x0114, 0x0115). |
+| `LIDAR n FAULT xxxx` | The lidar reports another error or fatal health code. See the [Mid-360 health codes](https://livox-wiki-en.readthedocs.io/en/latest/tutorials/new_product/mid360/hms_code_mid360.html). |
+
+All health codes a Livox lidar reports, including those that raise no warning, are listed under `lidar.multi.hms` in `/json/status`.
 
 ```bash
 systemctl status mandeye_controller.service
