@@ -89,7 +89,10 @@ def account_settings(unit, user, repo):
             raise ValueError("--repo must be a single-line path")
         escaped = repo.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
         content += f'Environment="MANDEYE_REPO={escaped}"\n'
-        content += f'[Unit]\nRequiresMountsFor="{escaped}"\n'
+        # The controller itself waits for the drive and signals USB_IO_ERROR without it;
+        # a systemd mount requirement would keep it silent (not started, or stopped on removal).
+        if unit != VENDOR:
+            content += f'[Unit]\nRequiresMountsFor="{escaped}"\n'
     return content
 
 

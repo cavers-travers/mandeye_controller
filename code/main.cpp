@@ -318,30 +318,58 @@ void stateWatcher()
 	std::string stopScanDirectory;
 	int chunkNumber{0};
 
-	int id_manifest = 0;
-	if(stopScanDirectory.empty() && fileSystemClientPtr)
-	{
-		if(!fileSystemClientPtr->CreateDirectoryForStopScans(stopScanDirectory, id_manifest))
+	// The controller starts without the recording drive and signals USB_IO_ERROR until one is mounted,
+	// so an operator always gets LED/buzzer feedback instead of a silent scanner.
+	bool benchmarked = false;
+	auto prepareStorage = [&]() {
+		std::string reason;
+		if(!fileSystemClientPtr || !fileSystemClientPtr->IsRecordingDriveReady(reason))
 		{
-			app_state = States::USB_IO_ERROR;
+			std::cerr << "Recording drive not ready: " << reason << std::endl;
+			return false;
 		}
-	}
-	if(stopScanDirectory.empty())
+		int id_manifest = 0;
+		stopScanDirectory.clear();
+		continousScanDirectory.clear();
+		if(!fileSystemClientPtr->CreateDirectoryForStopScans(stopScanDirectory, id_manifest) || stopScanDirectory.empty() ||
+		   !fileSystemClientPtr->CreateDirectoryForContinousScanning(continousScanDirectory, id_manifest))
+		{
+			return false;
+		}
+		chunkNumber = 0;
+		if(device.operation.benchmarkUsb && !benchmarked)
+		{
+			std::cout << "Benchmarking write speed" << std::endl;
+			mandeye::usbWriteSpeed10Mb = fileSystemClientPtr->BenchmarkWriteSpeed("benchmark10.bin", 10);
+			mandeye::usbWriteSpeed1Mb = fileSystemClientPtr->BenchmarkWriteSpeed("benchmark1.bin", 1);
+			std::cout << "Benchmarking write speed done" << std::endl;
+			benchmarked = true;
+		}
+		if(mandeye::publisherPtr)
+		{
+			mandeye::publisherPtr->SetWorkingDirectory(stopScanDirectory, continousScanDirectory);
+		}
+		return true;
+	};
+	// Only a missing drive is resumed automatically; a write error on a present drive keeps USB_IO_ERROR
+	// until the operator checks the drive and restarts.
+	bool driveMissing = false;
+	auto checkDriveMissing = [&]() {
+		std::string reason;
+		if(!driveMissing && fileSystemClientPtr && !fileSystemClientPtr->IsRecordingDriveReady(reason))
+		{
+			std::cerr << "Recording drive missing: " << reason << std::endl;
+			driveMissing = true;
+		}
+		return driveMissing;
+	};
+	if(!prepareStorage())
 	{
+		checkDriveMissing();
 		app_state = States::USB_IO_ERROR;
 	}
-
-	if(!fileSystemClientPtr->CreateDirectoryForContinousScanning(continousScanDirectory, id_manifest))
-	{
-		app_state = States::USB_IO_ERROR;
-	}
-	if(fileSystemClientPtr && device.operation.benchmarkUsb)
-	{
-		std::cout << "Benchmarking write speed" << std::endl;
-		mandeye::usbWriteSpeed10Mb = fileSystemClientPtr->BenchmarkWriteSpeed("benchmark10.bin", 10);
-		mandeye::usbWriteSpeed1Mb = fileSystemClientPtr->BenchmarkWriteSpeed("benchmark1.bin", 1);
-		std::cout << "Benchmarking write speed done" << std::endl;
-	}
+	bool resourcesChecked = false;
+	auto lastDriveCheck = std::chrono::steady_clock::now();
 
 	unsigned usbErrorObservations = 0;
 	while(isRunning)
@@ -398,6 +426,19 @@ void stateWatcher()
 					mandeye::gpioClientPtr->beep({2000, 100, 2000, 100, 2000, 100, 5000});
 				}
 			}
+			// Resume by itself once a missing recording drive is mounted again (fstab mounts it on insertion).
+			if(checkDriveMissing() && prepareStorage())
+			{
+				std::cout << "Recording drive ready, leaving USB_IO_ERROR" << std::endl;
+				driveMissing = false;
+				usbErrorObservations = 0;
+				lastDriveCheck = std::chrono::steady_clock::now();
+				app_state = resourcesChecked ? States::IDLE : States::WAIT_FOR_RESOURCES;
+				if(resourcesChecked && mandeye::gpioClientPtr && !disableBuzzer)
+				{
+					mandeye::gpioClientPtr->beep({100, 50, 100, 50, 100, 50, 100, 50, 100, 50, 100, 50});
+				}
+			}
 		}
 		else if(app_state == States::WAIT_FOR_RESOURCES)
 		{
@@ -443,6 +484,7 @@ void stateWatcher()
 				}
 			}
 
+			resourcesChecked = true;
 			if(mandeye::gpioClientPtr && mandeye::fileSystemClientPtr)
 			{
 				// Consume autostart once, on the initial transition out of WAIT_FOR_RESOURCES.
@@ -469,6 +511,16 @@ void stateWatcher()
 				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_STOP_SCAN, false);
 				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_COPY_DATA, false);
 				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_CONTINOUS_SCANNING, false);
+			}
+			// A drive pulled while idle would otherwise go unnoticed until the next recording fails.
+			const auto now = std::chrono::steady_clock::now();
+			if(app_state == States::IDLE && now - lastDriveCheck > 2s)
+			{
+				lastDriveCheck = now;
+				if(checkDriveMissing())
+				{
+					app_state = States::USB_IO_ERROR;
+				}
 			}
 			std::this_thread::sleep_for(100ms);
 		}

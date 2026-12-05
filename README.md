@@ -72,7 +72,7 @@ The package identifies itself as `mandeye-multisensor`, architecture `arm64`. Re
    sudo mandeye-activate
    ```
 
-   For a different recording mount, pass its absolute path with `sudo mandeye-activate --repo /path/to/recordings`. Check the reported mount source, service account and executable. On every start, the controller checks that the account can write to the directory and that its backing disk is separate from the system drive. If this check fails, mount the drive and start the service again.
+   For a different recording mount, pass its absolute path with `sudo mandeye-activate --repo /path/to/recordings`. Check the reported mount source, service account and executable. The controller starts without the drive. While the directory is not a writable drive separate from the system disk, it reports `USB_IO_ERROR` (write LED and an almost continuous buzzer). It resumes by itself when the drive is mounted, also after the drive is pulled while idle.
 
    Activation starts the controller, enables it at boot and starts the configured PPS services. If it reports a device permission error, use `id` and `ls -l` on the named device to check group access. For devices owned by `gpio` or `dialout`, an administrator can grant the operator access with `sudo usermod -aG <group> "$(id -un)"` from that account. Log in again before the wiring demos. After correcting an error, repeat activation. Continue with [your first scan](#record-and-open-your-first-scan).
 
@@ -117,7 +117,7 @@ The package identifies itself as `mandeye-multisensor`, architecture `arm64`. Re
    ExecStart=/opt/mandeye/control_program
    ```
 
-   If you maintain your own controller unit, set `RequiresMountsFor=/path/to/recordings` in its `[Unit]` section using the actual recording path. Systemd then waits for the configured mount at boot. Check `/opt/mandeye/control_program --validate-config`, the mount and service account permissions. Start the intended PPS services and controller yourself (`sudo systemctl start "$unit"`), respecting any deliberate mask. For a maintenance boot, first remove the boot argument and reboot under the original policy. A disabled unit can be started for the test without enabling it. Check the running revision below and [record a scan](#record-and-open-your-first-scan).
+   If you maintain your own controller unit, do not set `RequiresMountsFor` for the recording path: the controller waits for the drive itself and signals its absence. Check `/opt/mandeye/control_program --validate-config`, the mount and service account permissions. Start the intended PPS services and controller yourself (`sudo systemctl start "$unit"`), respecting any deliberate mask. For a maintenance boot, first remove the boot argument and reboot under the original policy. A disabled unit can be started for the test without enabling it. Check the running revision below and [record a scan](#record-and-open-your-first-scan).
 
 ## Record and open your first scan
 

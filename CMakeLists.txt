@@ -240,10 +240,9 @@ endif()
 
 install(PROGRAMS packing/mandeye-activate DESTINATION /usr/sbin)
 install(PROGRAMS packing/vendor-selected packing/mandeye-storage DESTINATION /usr/lib/mandeye)
-install(PROGRAMS packing/mandeye-storage-generator DESTINATION /usr/lib/systemd/system-generators)
 install(FILES extras/picamera2/camera.py DESTINATION /opt/mandeye/extras/picamera2)
 install(FILES extras/picamera2/services/mandeye_picamera.service DESTINATION /usr/lib/systemd/system)
-install(FILES packing/services/10-mandeye-selection.conf packing/services/20-mandeye-storage.conf
+install(FILES packing/services/10-mandeye-selection.conf
         DESTINATION /usr/lib/systemd/system/mandeye_controller.service.d)
 install(DIRECTORY packing/examples/ DESTINATION /usr/share/mandeye/examples FILES_MATCHING PATTERN "*.json")
 install(FILES packing/helpers.sh DESTINATION /opt/mandeye/)

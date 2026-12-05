@@ -1,9 +1,11 @@
 #include "FileSystemClient.h"
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
 #include <stdbool.h>
+#include <sys/stat.h>
 #include <unistd.h>
 namespace mandeye
 {
@@ -224,6 +226,31 @@ std::vector<std::string> FileSystemClient::GetDirectories()
 
 	std::sort(fn.begin(), fn.end());
 	return fn;
+}
+
+bool FileSystemClient::IsRecordingDriveReady(std::string& reason)
+{
+	struct stat repo;
+	struct stat root;
+	if(stat(m_repository.c_str(), &repo) != 0 || !S_ISDIR(repo.st_mode))
+	{
+		reason = m_repository + ": recording directory not found";
+		return false;
+	}
+	// The packaged service sets this; a developer run may record to any directory.
+	const char* requireDrive = std::getenv("MANDEYE_REQUIRE_SEPARATE_DRIVE");
+	if(requireDrive && std::string(requireDrive) == "1" && stat("/", &root) == 0 && repo.st_dev == root.st_dev)
+	{
+		reason = m_repository + ": no recording drive mounted (directory is on the system disk)";
+		return false;
+	}
+	if(access(m_repository.c_str(), W_OK) != 0)
+	{
+		reason = m_repository + ": recording drive is not writable";
+		return false;
+	}
+	reason.clear();
+	return true;
 }
 
 bool FileSystemClient::GetIsWritable()

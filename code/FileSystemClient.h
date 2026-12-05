@@ -30,6 +30,10 @@ public:
 	//! Get is writable
 	bool GetIsWritable();
 
+	//! The repository is a writable directory on its own filesystem, not a bare mount point on the system disk.
+	//! Without the recording drive /media/usb is an empty directory on the SD card; writing there would fill it.
+	bool IsRecordingDriveReady(std::string& reason);
+
 	std::vector<std::string> GetDirectories();
 
 	bool CreateDirectoryForContinousScanning(std::string&, const int&);
