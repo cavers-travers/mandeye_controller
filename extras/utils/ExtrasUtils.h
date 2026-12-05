@@ -11,6 +11,9 @@ constexpr const char* ZMQ_ENDPOINT = "tcp://localhost:5556";
 constexpr const char* MODE = "mode";
 constexpr const char* CONTINUOUS_SCAN_DIRECTORY = "continousScanDirectory";
 constexpr const char* TIME = "time";
+constexpr const char* STOP_SCAN_DIRECTORY = "stopScanDirectory";
+constexpr const char* DECIMATION = "decimation";
+constexpr const char* POINTS = "points";
 constexpr const char* MODE_SCANNING = "SCANNING";
 constexpr const char* MODE_STOPPING = "STOPPING";
 } // namespace keys

@@ -4,19 +4,17 @@ Displays live Mandeye scan status on a 128×64 SSD1306 OLED over hardware I2C.
 
 ## What it shows
 
-Subscribes to the ZeroMQ status socket and renders on each refresh:
+Subscribes to the ZeroMQ status socket and redraws once a second (the drive is not scanned more often, so it does not compete with lidar writes):
 
-| Line | Content |
-|------|---------|
-| 1 | Current mode + LAZ/CSV file counts |
-| 2–3 | Per `CAMERA_N` directory — file count and total MB |
-| 4–5 | Per `LEPTON_*` directory — file count and total MB (name trimmed) |
+| Line | Example | Content |
+|------|---------|---------|
+| 1 | `RECORDING 03:12` | Controller state in short form; elapsed time while recording or during a stop scan |
+| 2 | `LAZ:38 CSV:38 SS:2` | `.laz` and `.csv` files of this session's continuous scan; `SS` = saved stop scans |
+| 3 | `DEC:1 PTS:1.98M` | Decimation step and point count of the last saved LAZ (`DEC:1` = every point kept) |
+| 4 | `T:1796545123` | Lidar time in seconds; `NO SYNC` when it counts from the lidar's power-on (no PPS/PTP) |
+| 5 | `CAM_0:120/85M` | Per `CAMERA_*` and `LEPTON_*` directory: file count / total MB |
 
-File groups are scanned from `continuousScanTarget` each display cycle:
-- `.laz` files in root → lidar (LAZ)
-- `.csv` files in root → IMU (CSV)
-- `CAMERA_N/` subdirectories → one row each (`CAM_N`)
-- `LEPTON_*/` subdirectories → one row each (`LEP_<first5>`)
+A line holds 21 characters; longer content is cut.
 
 ## Hardware
 

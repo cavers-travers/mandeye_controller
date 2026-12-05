@@ -290,6 +290,8 @@ bool saveChunk(const ScanChunk& data, const std::string& directory, int chunk)
 	try
 	{
 		auto stats = saveScanData(data, directory, chunk, [](const LazStats& stats) { return produceReport(false, &stats); });
+		if(publisherPtr)
+			publisherPtr->SetLastLaz(stats.m_decimationStep, stats.m_pointsCount);
 		std::lock_guard<std::mutex> lock(lastSaveMutex);
 		lastFileSaveStats = std::move(stats);
 	}

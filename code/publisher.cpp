@@ -42,6 +42,8 @@ void Publisher::worker()
 			data["stopScanDirectory"] = m_stopScanDirectory;
 			data["continousScanDirectory"] = m_continousScanDirectory;
 			data["mode"] = m_mode;
+			data["decimation"] = m_lastDecimationStep;
+			data["points"] = m_lastPointsCount;
 			m_lastTime = time;
 		}
 		else
@@ -66,6 +68,12 @@ void Publisher::SetMode(const std::string& mode)
 {
 	std::unique_lock<std::mutex> lock(m_mutex);
 	m_mode = mode;
+}
+void Publisher::SetLastLaz(int decimationStep, uint64_t pointsCount)
+{
+	std::unique_lock<std::mutex> lock(m_mutex);
+	m_lastDecimationStep = decimationStep;
+	m_lastPointsCount = pointsCount;
 }
 
 } // namespace mandeye

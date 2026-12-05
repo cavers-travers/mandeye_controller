@@ -19,6 +19,8 @@ public:
 	void publish(const nlohmann::json& data);
 	void SetWorkingDirectory(const std::string& stopScanDirectory, const std::string& continousScanDirectory);
 	void SetMode(const std::string& mode);
+	//! Decimation step and point count of the last saved LAZ (shown on the OLED).
+	void SetLastLaz(int decimationStep, uint64_t pointsCount);
 
 private:
 	void worker();
@@ -26,6 +28,8 @@ private:
 	std::string m_continousScanDirectory;
 	std::string m_stopScanDirectory;
 	std::string m_mode;
+	int m_lastDecimationStep{0}; // 0 until the first LAZ is saved
+	uint64_t m_lastPointsCount{0};
 	zmq::context_t m_context;
 	zmq::socket_t m_publisher;
 	std::thread m_thread;
