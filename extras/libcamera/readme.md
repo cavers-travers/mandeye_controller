@@ -57,6 +57,22 @@ sudo systemctl start mandeye_libcamera_cam0.service
     
 ``` 
 
+## Photos during continuous scanning
+
+While the controller is in continuous scanning, each frame the camera delivers is saved to
+`CAMERA_<n>` inside the scan directory as `<prefix><timestamp>.jpg` with its metadata in
+`<prefix><timestamp>.meta.json`. The timestamp is Unix time in nanoseconds, the same clock as the
+`timestampUnix` column of the lidar IMU files.
+
+- How often: `rateMs` in the camera config file (`/media/usb/cam0_config.json`, created with the
+  defaults on first start). A frame is taken once at least `rateMs` ms have passed since the last
+  one, so with the default 500 ms and a 30 fps camera the photos come every 533 ms. A frame that
+  arrives while the previous one is still being written is skipped.
+- USB (UVC) cameras that send MJPEG: the frame is written as the camera sent it, without decoding
+  and encoding it again. If the camera leaves out the Huffman tables, the standard tables are
+  inserted so the file opens in any viewer. Image quality is then set by the camera.
+- Other formats (CSI cameras): the frame is encoded to JPEG before it is written.
+
 ## Endpoints
 
 - `/photo` - Returns the current camera image (used for live stream).
