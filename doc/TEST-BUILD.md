@@ -14,39 +14,24 @@ See [Recording settings](../README.md#recording-settings-mandeye_configtxt), [Ho
 
 Tested on: Raspberry Pi 5 (8 GB), Raspberry Pi OS Bookworm 64-bit, two Livox Mid-360 through a switch, fake PPS, SSD1306 OLED, Arducam USB camera. It should also run on a Raspberry Pi 4 and a Raspberry Pi 5 with 4 GB.
 
-## 1. Download
+## 1. Install
 
-Open the [releases of this fork](https://github.com/cavers-travers/mandeye_controller/releases), choose the pre-release **test-pl-1** and download the `.deb` file. On the Pi it can be downloaded directly; copy the link of the `.deb` from the release page:
+Follow [Install on a Raspberry Pi 4 or 5, step by step](../README.md#install-on-a-raspberry-pi-4-or-5-step-by-step) from step 1. In step 3, open the pre-release **test-pl-1**: <https://github.com/cavers-travers/mandeye_controller/releases/tag/test-pl-1>. The SHA-256 of its `.deb` is on that page.
 
-```bash
-wget <link of the .deb>
-sha256sum mandeye-multisensor-*.deb
-```
-
-Compare the checksum with the one on the release page. If it differs, do not install.
-
-## 2. Install
-
-Follow [Install on a new Raspberry Pi](../README.md#install-on-a-new-raspberry-pi): install the package, set up the lidar network (`192.168.1.5`), mount the USB drive at `/media/usb`, copy the wiring example (`rpi5.json` or `rpi4.json`) to `/etc/mandeye/device.json` and run `sudo mandeye-activate`.
-
-To update a scanner that already runs an earlier package, install the new one over it:
-
-```bash
-sudo apt install ./mandeye-multisensor-*.deb
-sudo systemctl restart mandeye_controller.service
-```
-
-Display and camera, if fitted:
-
-```bash
-sudo raspi-config nonint do_i2c 0          # enable I2C for the OLED, then reboot
-sudo systemctl enable --now mandeye_oled_status.service
-sudo systemctl enable --now mandeye_libcamera_cam0.service
-```
+A scanner that already runs an earlier package: use [Update to a newer package](../README.md#update-to-a-newer-package) instead.
 
 Check the running version: `curl -fsS localhost:8003/json/status | grep -E '"hash"|"state"'`.
 
-## 3. Checks
+## 2. Checks of the installation
+
+- [ ] Every command of the guide worked when pasted as written; no step needed a guess. Note any step that was unclear.
+- [ ] On a fresh system, `sudo mandeye-setup` ends with the yellow restart frame; after the restart, `sudo mandeye-setup` ends with the green `MANDEYE IS READY` and the right number of lidars.
+- [ ] Running `sudo mandeye-setup` once more changes nothing and ends green again.
+- [ ] After a power-off and on, the scanner records without any command.
+- [ ] The USB drive pulled out and plugged in again while idle appears at `/media/usb` again (`findmnt /media/usb`).
+- [ ] The display (if fitted) and the camera (if fitted) work without any extra command.
+
+## 3. Checks of the new functions
 
 Mark each line when it behaves as described. For anything else, note what happened and copy `LOG.txt` and the output of `journalctl -u mandeye_controller.service -b > journal.txt` from the scanner.
 

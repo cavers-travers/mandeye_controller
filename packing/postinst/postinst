@@ -6,7 +6,8 @@ ldconfig
 install -d -m 0755 /etc/mandeye /var/lib/mandeye
 if [ -z "${2:-}" ]; then
     touch /var/lib/mandeye/awaiting-activation
-    echo "Select a device JSON from /usr/share/mandeye/examples/, then run sudo mandeye-activate."
+    echo "Raspberry Pi 4 or 5: run sudo mandeye-setup to finish the installation."
+    echo "Other boards: select a device JSON from /usr/share/mandeye/examples/, then run sudo mandeye-activate."
 fi
 # Earlier packages tied the controller to the recording mount, so it stayed silent without the drive.
 # The controller now signals USB_IO_ERROR itself and resumes when the drive is mounted.

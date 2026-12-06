@@ -1,0 +1,608 @@
+#!/usr/bin/python3 -I
+"""Set up a Raspberry Pi 4 or 5 as a Mandeye scanner after installing the package.
+
+Run it as: sudo mandeye-setup
+It may restart the Pi once; then run the same command again. Running it again on a
+working scanner only checks the setup, so it is safe to repeat (also after changing
+the USB drive)."""
+import argparse
+import errno
+import fcntl
+import grp
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import time
+import urllib.request
+
+CONFIG = Path("/etc/mandeye/device.json")
+EXAMPLES = Path("/usr/share/mandeye/examples")
+BOOT_CONFIG = Path("/boot/firmware/config.txt")
+FSTAB = Path("/etc/fstab")
+UDEV_RULE = Path("/etc/udev/rules.d/99-mandeye-usb.rules")
+REPO = "/media/usb"
+MOUNT_UNIT = "media-usb.mount"
+CONNECTION = "mandeye-livox"
+INTERFACE = "eth0"
+ADDRESS = "192.168.1.5/24"
+CONTROLLER = "mandeye_controller.service"
+OLED = "mandeye_oled_status.service"
+CAMERAS = ("mandeye_libcamera_cam0.service", "mandeye_libcamera_cam1.service")
+GROUPS = ("gpio", "dialout", "i2c", "video", "plugdev")
+STATUS_URL = "http://127.0.0.1:8003/json/status"
+RECORDING_STATES = ("STARTING_SCAN", "SCANNING", "STOPPING", "STOPPING_STAGE_1", "STOPPING_STAGE_2",
+                    "STARTING_STOP_SCAN", "STOP_SCAN_IN_PROGRESS", "STOP_SCAN_IN_INITIAL_PROGRESS",
+                    "STOPING_STOP_SCAN")
+
+# Board: name, wiring example, and the config.txt overlay that creates each UART the example uses.
+BOARDS = {
+    "pi5": {"name": "Raspberry Pi 5", "example": "rpi5.json", "overlays": {"/dev/ttyAMA1": "uart1-pi5"}},
+    "pi4": {"name": "Raspberry Pi 4", "example": "rpi4.json", "overlays": {}},
+}
+FILESYSTEMS = ("exfat", "vfat", "ext4")
+
+COLOR = sys.stdout.isatty()
+
+
+def paint(code, text):
+    return f"\033[{code}m{text}\033[0m" if COLOR else text
+
+
+def step(number, total, title):
+    print("\n" + paint("1", f"[{number}/{total}] {title}"), flush=True)
+
+
+def ok(text):
+    print("  " + paint("32", "OK") + "  " + text, flush=True)
+
+
+def note(text):
+    print("  " + paint("33", "NOTE") + "  " + text, flush=True)
+
+
+def info(text):
+    print("      " + text, flush=True)
+
+
+class SetupError(Exception):
+    pass
+
+
+def run(*args, check=True, capture=False, timeout=None):
+    try:
+        result = subprocess.run(args, text=True, timeout=timeout,
+                                stdout=subprocess.PIPE if capture else None,
+                                stderr=subprocess.STDOUT if capture else None)
+    except subprocess.TimeoutExpired:
+        result = subprocess.CompletedProcess(args, 124, stdout=f"no answer within {timeout} s")
+    if check and result.returncode:
+        raise SetupError(f"this command failed: {' '.join(args)}" + (f"\n{result.stdout.strip()}" if capture else ""))
+    return result
+
+
+def ask(question):
+    try:
+        return input("  " + paint("36", "?") + "  " + question + " ").strip()
+    except EOFError:
+        raise SetupError("no answer (the setup needs a terminal to ask questions)") from None
+
+
+def ask_yes(question):
+    while True:
+        answer = ask(question + " Type y (yes) or n (no) and press Enter:").lower()
+        if answer in ("y", "yes", "t", "tak"):
+            return True
+        if answer in ("n", "no", "nie"):
+            return False
+
+
+# ---------------------------------------------------------------- system and board
+
+def board_of(model):
+    """The BOARDS key for a /proc/device-tree/model text, None when this setup does not cover it."""
+    if "Compute Module" in model:
+        return None
+    if model.startswith("Raspberry Pi 5") or model.startswith("Raspberry Pi 500"):
+        return "pi5"
+    if model.startswith("Raspberry Pi 4") or model.startswith("Raspberry Pi 400"):
+        return "pi4"
+    return None
+
+
+def os_release():
+    values = {}
+    for line in Path("/etc/os-release").read_text().splitlines():
+        key, sep, value = line.partition("=")
+        if sep:
+            values[key] = value.strip().strip('"')
+    return values
+
+
+def controller_status():
+    try:
+        with urllib.request.urlopen(STATUS_URL, timeout=3) as response:
+            return json.load(response)
+    except (OSError, ValueError):
+        return None
+
+
+def check_system():
+    user = os.environ.get("SUDO_USER")
+    if os.geteuid() != 0 or not user or user == "root":
+        raise SetupError("start the setup from your normal account with sudo: sudo mandeye-setup")
+    release = os_release()
+    if release.get("VERSION_CODENAME") != "bookworm":
+        raise SetupError(f"this system is {release.get('PRETTY_NAME', 'unknown')}. The package needs Raspberry Pi OS "
+                         "Bookworm 64-bit: write 'Raspberry Pi OS (Legacy, 64-bit)' to the SD card again.")
+    architecture = run("dpkg", "--print-architecture", capture=True).stdout.strip()
+    if architecture != "arm64":
+        raise SetupError(f"this system is {architecture}; the package needs the 64-bit system (arm64).")
+    model_file = Path("/proc/device-tree/model")
+    model = model_file.read_text().strip("\0\n ") if model_file.exists() else "unknown"
+    board = board_of(model)
+    if board is None:
+        raise SetupError(f"this board is '{model}'. The setup covers Raspberry Pi 4 and Raspberry Pi 5; "
+                         "for other boards follow 'Manual installation' in the README.")
+    ok(f"{model}, {release.get('PRETTY_NAME')}, account '{user}'")
+
+    if run("systemctl", "is-active", "--quiet", CONTROLLER, check=False).returncode == 0:
+        status = controller_status() or {}
+        if status.get("state") in RECORDING_STATES:
+            raise SetupError("the scanner is recording. Stop the recording, wait for the write LED to go out, "
+                             "then run the setup again.")
+        run("systemctl", "stop", CONTROLLER)
+        ok("stopped the scanner program for the setup (it starts again at the end)")
+    return user, board
+
+
+# ---------------------------------------------------------------- device.json
+
+def device_config(board):
+    if CONFIG.exists():
+        try:
+            config = json.loads(CONFIG.read_text())
+        except ValueError as error:
+            raise SetupError(f"{CONFIG} is not valid JSON ({error}). Fix it or delete it to start again "
+                             "from the standard wiring: sudo rm /etc/mandeye/device.json") from None
+        ok(f"keeping your wiring settings in {CONFIG}")
+        return config
+    example = EXAMPLES / BOARDS[board]["example"]
+    config = json.loads(example.read_text())
+    gnss = config.get("gnss")
+    if gnss and gnss.get("uart") not in BOARDS[board]["overlays"] and not Path(gnss["uart"]).exists():
+        config["gnss"] = None
+        note(f"GNSS receiver: not set up ({gnss['uart']} does not exist). See the README to add one.")
+    CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    CONFIG.write_text(json.dumps(config, indent=2) + "\n")
+    CONFIG.chmod(0o644)
+    ok(f"standard {BOARDS[board]['name']} wiring written to {CONFIG}")
+    return config
+
+
+def config_uarts(config):
+    uarts = [output["uart"] for output in config.get("fake_pps") or []]
+    if config.get("gnss"):
+        uarts.append(config["gnss"]["uart"])
+    if config.get("slave_pps"):
+        uarts.append(config["slave_pps"]["uart"])
+    return uarts
+
+
+# ---------------------------------------------------------------- config.txt
+
+def active_overlays(text):
+    return {line.strip() for line in text.splitlines() if line.strip().startswith("dtoverlay=")}
+
+
+def with_overlays(text, overlays):
+    """config.txt text with the dtoverlay lines added that it lacks, in an [all] section."""
+    missing = [name for name in overlays if f"dtoverlay={name}" not in active_overlays(text)]
+    if not missing:
+        return text
+    if text and not text.endswith("\n"):
+        text += "\n"
+    lines = "".join(f"dtoverlay={name}\n" for name in missing)
+    return text + "\n# Mandeye: serial ports for lidar time sync (added by mandeye-setup)\n[all]\n" + lines
+
+
+def boot_config(board, config):
+    """Adds the overlays the configured UARTs need. Returns True when a restart is needed."""
+    overlays = BOARDS[board]["overlays"]
+    needed = []
+    for uart in config_uarts(config):
+        if Path(uart).exists():
+            continue
+        if uart not in overlays:
+            raise SetupError(f"{uart} (set in {CONFIG}) does not exist and the setup does not know how to "
+                             "enable it. See 'Manual installation' in the README.")
+        needed.append(overlays[uart])
+    if not needed:
+        ok("serial ports for lidar time sync: ready" if config_uarts(config) else "no serial ports needed")
+        return False
+    text = BOOT_CONFIG.read_text()
+    new = with_overlays(text, needed)
+    if new != text:
+        backup = BOOT_CONFIG.with_name("config.txt.before-mandeye")
+        if not backup.exists():
+            shutil.copy2(BOOT_CONFIG, backup)
+        BOOT_CONFIG.write_text(new)
+        ok(f"enabled in {BOOT_CONFIG}: " + ", ".join(needed))
+    else:
+        ok(f"already enabled in {BOOT_CONFIG}: " + ", ".join(needed))
+    note("the new serial port works after a restart")
+    return True
+
+
+def enable_i2c():
+    """Turns on the I2C bus of the OLED display. Returns True when a restart is needed."""
+    if Path("/dev/i2c-1").exists():
+        ok("I2C (display connection): on")
+        return False
+    if not shutil.which("raspi-config"):
+        note("raspi-config is missing, so I2C stays off and the display will not work")
+        return False
+    run("raspi-config", "nonint", "do_i2c", "0")
+    ok("I2C (display connection): turned on")
+    return True
+
+
+def add_groups(user):
+    current = {group.gr_name for group in grp.getgrall() if user in group.gr_mem}
+    current.add(grp.getgrgid(pwd.getpwnam(user).pw_gid).gr_name)
+    wanted = [name for name in GROUPS if name not in current and any(g.gr_name == name for g in grp.getgrall())]
+    if wanted:
+        run("usermod", "-aG", ",".join(wanted), user)
+        ok(f"'{user}' may now use: " + ", ".join(wanted))
+    else:
+        ok(f"'{user}' already has access to the pins, serial ports, I2C and camera")
+
+
+# ---------------------------------------------------------------- lidar network
+
+def network():
+    if not shutil.which("nmcli") or run("nmcli", "-t", "-f", "RUNNING", "general", capture=True,
+                                        check=False).stdout.strip() != "running":
+        raise SetupError("NetworkManager is not running. Use Raspberry Pi OS Bookworm with its default network.")
+    routes = json.loads(run("ip", "-j", "route", "show", "default", capture=True).stdout or "[]")
+    if any(route.get("dev") == INTERFACE for route in routes):
+        note(f"the internet now goes through the Ethernet socket ({INTERFACE}). The socket will belong to "
+             "the lidars, so connect the Pi to Wi-Fi first.")
+        if not ask_yes("Continue anyway (the cable internet will stop)?"):
+            raise SetupError("stopped at your request. Connect to Wi-Fi and run the setup again.")
+    settings = ["connection.interface-name", INTERFACE, "ipv4.method", "manual", "ipv4.addresses", ADDRESS,
+                "ipv4.never-default", "yes", "ipv6.method", "disabled", "connection.autoconnect", "yes",
+                "connection.autoconnect-priority", "10"]
+    exists = run("nmcli", "-t", "-f", "NAME", "connection", "show", capture=True).stdout.splitlines()
+    if CONNECTION in exists:
+        run("nmcli", "connection", "modify", CONNECTION, *settings)
+    else:
+        run("nmcli", "connection", "add", "type", "ethernet", "con-name", CONNECTION, *settings)
+    up = run("nmcli", "connection", "up", CONNECTION, check=False, capture=True, timeout=60)
+    if up.returncode == 0:
+        ok(f"lidar network on {INTERFACE}: {ADDRESS.split('/')[0]}")
+        return
+    carrier = Path(f"/sys/class/net/{INTERFACE}/carrier")
+    try:
+        connected = carrier.read_text().strip() == "1"
+    except OSError:
+        connected = False
+    if not connected:
+        note(f"lidar network set up ({ADDRESS.split('/')[0]}), but no cable in the Ethernet socket. "
+             "It starts by itself when the lidars are connected.")
+    else:
+        raise SetupError(f"the lidar network did not start:\n{up.stdout.strip()}")
+
+
+# ---------------------------------------------------------------- USB drive
+
+def usb_partitions(tree):
+    """Filesystems on USB disks that do not hold the system, from lsblk -J output."""
+    def mounts(device):
+        found = [m for m in device.get("mountpoints") or [] if m]
+        for child in device.get("children") or []:
+            found += mounts(child)
+        return found
+
+    found = []
+    for disk in tree.get("blockdevices", []):
+        if disk.get("tran") != "usb":
+            continue
+        if any(m == "/" or m.startswith("/boot") for m in mounts(disk)):
+            continue  # the Pi starts from this USB disk
+        for device in disk.get("children") or [disk]:
+            if device.get("fstype"):
+                found.append(device)
+    return found
+
+
+def describe(device):
+    size = int(device.get("size") or 0) / 1e9
+    label = f" '{device['label']}'" if device.get("label") else ""
+    return f"{device['path']}{label}, {size:.0f} GB, {device.get('fstype')}"
+
+
+def fstab_line(device, uid, gid):
+    options = "defaults,nofail"
+    if device["fstype"] in ("exfat", "vfat"):
+        options += f",uid={uid},gid={gid},umask=0022"
+    return f"UUID={device['uuid']} {REPO} {device['fstype']} {options} 0 0"
+
+
+def with_drive(text, line):
+    """fstab text with every entry for the recording directory replaced by line."""
+    kept = []
+    for row in text.splitlines():
+        fields = row.split()
+        if row.strip().startswith("# Mandeye recording drive"):
+            continue
+        if len(fields) >= 2 and not fields[0].startswith("#") and fields[1].rstrip("/") == REPO:
+            continue
+        kept.append(row)
+    while kept and not kept[-1].strip():
+        kept.pop()
+    return "\n".join(kept + ["", "# Mandeye recording drive (sudo mandeye-setup; run it again for another drive)",
+                             line]) + "\n"
+
+
+def udev_rule(uuid):
+    return (f'# Mount the Mandeye recording drive at {REPO} when it is plugged in (sudo mandeye-setup).\n'
+            f'ACTION=="add", SUBSYSTEM=="block", ENV{{ID_FS_UUID}}=="{uuid}", '
+            f'TAG+="systemd", ENV{{SYSTEMD_WANTS}}+="{MOUNT_UNIT}"\n')
+
+
+def list_drives():
+    tree = json.loads(run("lsblk", "-J", "-b", "-o", "NAME,PATH,TYPE,TRAN,FSTYPE,UUID,LABEL,SIZE,MOUNTPOINTS",
+                          capture=True).stdout)
+    return usb_partitions(tree)
+
+
+def choose_drive():
+    while True:
+        drives = list_drives()
+        if len(drives) == 1:
+            return drives[0]
+        if drives:
+            print("  Several USB drives are connected:")
+            for number, device in enumerate(drives, 1):
+                info(f"{number}) {describe(device)}")
+            answer = ask("Type the number of the drive for recordings and press Enter:")
+            if answer.isdigit() and 1 <= int(answer) <= len(drives):
+                return drives[int(answer) - 1]
+            continue
+        ask("No USB drive found. Plug in the drive for recordings, wait 5 seconds and press Enter:")
+
+
+def unmount(path):
+    for attempt in range(3):
+        if run("umount", path, check=False, capture=True).returncode == 0:
+            return
+        ask(f"The drive is in use ({path}). Close every window that shows its files, then press Enter:")
+    raise SetupError(f"could not release {path}. Restart the Pi and run the setup again.")
+
+
+def drive(user):
+    account = pwd.getpwnam(user)
+    device = choose_drive()
+    fstype = device.get("fstype")
+    if fstype not in FILESYSTEMS:
+        raise SetupError(f"the drive {describe(device)} uses {fstype}. Format it as exFAT (on Windows: "
+                         "right-click the drive, Format, File system: exFAT) and run the setup again.")
+    if not device.get("uuid"):
+        raise SetupError(f"the drive {device['path']} has no filesystem ID. Format it as exFAT and try again.")
+    line = fstab_line(device, account.pw_uid, account.pw_gid)
+    text = FSTAB.read_text()
+    new = with_drive(text, line)
+    if new != text:
+        backup = FSTAB.with_name("fstab.before-mandeye")
+        if not backup.exists():
+            shutil.copy2(FSTAB, backup)
+        FSTAB.write_text(new)
+    rule = udev_rule(device["uuid"])
+    if not UDEV_RULE.exists() or UDEV_RULE.read_text() != rule:
+        UDEV_RULE.write_text(rule)
+        run("udevadm", "control", "--reload")
+    run("systemctl", "daemon-reload")
+    Path(REPO).mkdir(parents=True, exist_ok=True)
+
+    mounted_here = [m for m in device.get("mountpoints") or [] if m]
+    if mounted_here != [REPO] or new != text:
+        for path in mounted_here:
+            unmount(path)
+        if os.path.ismount(REPO):
+            unmount(REPO)
+        result = run("mount", REPO, check=False, capture=True)
+        if result.returncode:
+            raise SetupError(f"could not open the drive at {REPO}:\n{result.stdout.strip()}")
+    if fstype == "ext4":
+        os.chown(REPO, account.pw_uid, account.pw_gid)
+    ok(f"recordings go to {REPO}: {describe(device)}")
+    info("This drive is mounted every time it is plugged in. For another drive, run the setup again.")
+
+
+# ---------------------------------------------------------------- display and camera
+
+I2C_SLAVE = 0x0703
+I2C_SMBUS = 0x0720
+
+
+def i2c_answers(bus, address):
+    """An SMBus quick write, the way i2cdetect looks for devices (the display ignores it)."""
+    try:
+        fd = os.open(f"/dev/i2c-{bus}", os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        try:
+            fcntl.ioctl(fd, I2C_SLAVE, address)
+        except OSError as error:
+            return error.errno == errno.EBUSY  # a kernel driver holds the address
+        # struct i2c_smbus_ioctl_data {u8 read_write = WRITE; u8 command; u32 size = QUICK; void *data}
+        request = struct.pack("BBxxIP", 0, 0, 0, 0)
+        try:
+            fcntl.ioctl(fd, I2C_SMBUS, request)
+            return True
+        except OSError:
+            return False
+    finally:
+        os.close(fd)
+
+
+def find_display():
+    for address in (0x3C, 0x3D):
+        if i2c_answers(1, address):
+            return address
+    return 0
+
+
+def count_cameras():
+    """Cameras libcamera will see: Raspberry Pi camera modules plus USB (UVC) cameras."""
+    modules = 0
+    for tool in ("rpicam-hello", "libcamera-hello"):
+        path = shutil.which(tool)
+        if path:
+            listing = run(path, "--list-cameras", check=False, capture=True, timeout=30).stdout
+            # rpicam-apps leave USB cameras out of this list; they are counted below.
+            modules = sum(1 for line in listing.splitlines()
+                          if re.match(r"\s*\d+\s*:", line) and "/usb" not in line)
+            break
+    usb = set()
+    for node in Path("/sys/class/video4linux").glob("video*"):
+        driver = node / "device/driver"
+        if driver.exists() and driver.resolve().name == "uvcvideo":
+            usb.add((node / "device").resolve().parent)
+    return modules + len(usb)
+
+
+def set_service(unit, wanted):
+    enabled = run("systemctl", "is-enabled", "--quiet", unit, check=False).returncode == 0
+    if wanted:
+        run("systemctl", "enable", unit, check=True, capture=True)
+        run("systemctl", "restart", unit)
+    elif enabled:
+        run("systemctl", "disable", "--now", unit, capture=True)
+
+
+def extras():
+    run("systemctl", "stop", OLED, check=False)  # it would talk on the bus while the display is looked for
+    address = find_display()
+    set_service(OLED, bool(address))
+    if address:
+        ok(f"display found at I2C address 0x{address:02X}: turned on")
+    else:
+        ok("no display found (the scanner works without it; the settings menu needs it)")
+    cameras = count_cameras()
+    for number, unit in enumerate(CAMERAS):
+        set_service(unit, cameras > number)
+    if cameras:
+        ok(f"cameras found: {cameras}, photos are saved during recording")
+    else:
+        ok("no camera found (the scanner works without it)")
+
+
+# ---------------------------------------------------------------- start and final check
+
+def lidar_serials(status):
+    lidar = status.get("lidar") or {}
+    multi = (lidar.get("multi") or {}).get("LivoxLidarInfo")
+    if isinstance(multi, list):
+        return [str(item.get("sn")) for item in multi]
+    single = (lidar.get("LivoxLidarInfo") or {}).get("sn")
+    return [str(single)] if single and single != "null" else []
+
+
+def start():
+    run("/usr/sbin/mandeye-activate")
+    ok("scanner program started; it also starts by itself at every power-on")
+
+
+def wait_for_scanner():
+    """The controller's status once it is past the start (it waits 35 s, then looks for the lidars)."""
+    print("      Waiting for the scanner program (1 to 2 minutes) ", end="", flush=True)
+    status = None
+    deadline = time.monotonic() + 150
+    while time.monotonic() < deadline:
+        status = controller_status()
+        if status and status.get("state") != "WAIT_FOR_RESOURCES":
+            break
+        print(".", end="", flush=True)
+        time.sleep(3)
+    print(flush=True)
+    return status
+
+
+def summary(board, status):
+    print("\n" + paint("1;32", "=" * 60))
+    if status is None:
+        print(paint("1;33", "  SETUP DONE, BUT THE SCANNER PROGRAM DOES NOT ANSWER YET"))
+        print("  Wait one minute and open http://localhost:8003 in the browser.")
+        print("  If it does not open: sudo systemctl status mandeye_controller --no-pager")
+        print(paint("1;32", "=" * 60))
+        return
+    state = status.get("state", "?")
+    serials = lidar_serials(status)
+    print(paint("1;32", "  MANDEYE IS READY"))
+    print(f"  Board: {BOARDS[board]['name']}    State: {state}")
+    print(f"  Lidars found: {len(serials)}" + (f" (serial numbers {', '.join(serials)})" if serials else ""))
+    print("  Control panel: http://localhost:8003 (on this Pi)")
+    print(paint("1;32", "=" * 60))
+    if not serials:
+        note("no lidar answers. Check the lidar power, the Ethernet cable and the switch.")
+    if state == "USB_IO_ERROR":
+        note("the scanner reports a USB drive problem. Check that the drive is plugged in.")
+    if state == "LIDAR_ERROR":
+        note("the scanner reports a lidar problem. Check the lidar power and cables.")
+    if state == "WAIT_FOR_RESOURCES" and serials:
+        note("the scanner is still waiting. If the display asks a question, press any button.")
+
+
+def restart():
+    print("\n" + paint("1;33", "=" * 60))
+    print(paint("1;33", "  THE PI MUST RESTART ONCE TO LOAD THE NEW SETTINGS."))
+    print("  After the restart open the Terminal again and type the same command:")
+    print(paint("1", "      sudo mandeye-setup"))
+    print(paint("1;33", "=" * 60))
+    ask("Press Enter to restart now:")
+    run("systemctl", "reboot")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.parse_args()
+    total = 7
+    step(1, total, "Checking the system")
+    user, board = check_system()
+    step(2, total, "Wiring settings")
+    config = device_config(board)
+    step(3, total, "Serial ports, display connection and permissions")
+    restart_needed = boot_config(board, config)
+    restart_needed |= enable_i2c()
+    add_groups(user)
+    step(4, total, "Lidar network")
+    network()
+    step(5, total, "USB drive for recordings")
+    drive(user)
+    if restart_needed:
+        restart()
+        return
+    step(6, total, "Starting the scanner program, display and camera")
+    start()
+    extras()
+    step(7, total, "Checking the scanner")
+    summary(board, wait_for_scanner())
+
+if __name__ == "__main__":
+    try:
+        main()
+    except SetupError as error:
+        print("\n" + paint("1;31", "SETUP STOPPED: ") + str(error), file=sys.stderr)
+        print("Nothing is broken. Fix the cause and type again: sudo mandeye-setup", file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        print("\nSetup interrupted. Type again to continue: sudo mandeye-setup", file=sys.stderr)
+        sys.exit(1)

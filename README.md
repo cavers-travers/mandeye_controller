@@ -2,8 +2,170 @@
 
 Mandeye is an open-hardware handheld scanner for [HDMapping](https://github.com/MapsHD/HDMapping). One Debian package runs on Raspberry Pi 4, Pi 5, Pro CM4 Bookworm and CM5 Direct. Each scanner keeps its own wiring in `/etc/mandeye/device.json`.
 
-- [I am installing on a new Raspberry Pi](#install-on-a-new-raspberry-pi)
-- [I am updating a working scanner](#update-a-working-scanner)
+- [I am installing on a Raspberry Pi 4 or 5 (step by step, no Linux experience needed)](#install-on-a-raspberry-pi-4-or-5-step-by-step)
+- [I am installing on another board or with custom wiring](#manual-installation-other-boards-and-custom-wiring)
+- [I am updating a scanner installed with mandeye-setup](#update-to-a-newer-package)
+- [I am updating a scanner installed by hand](#update-a-working-scanner)
+
+## Install on a Raspberry Pi 4 or 5, step by step
+
+This guide needs no Linux experience. Do the steps in order and copy each command exactly. The same package and the same setup program work on a Raspberry Pi 4 and a Raspberry Pi 5; the setup recognizes the board itself. The only difference is one choice in step 1.
+
+**You need:**
+
+- the scanner: Raspberry Pi 4 or 5 wired as in [Standard wiring](#standard-wiring), lidar(s) connected to the Pi's Ethernet socket (directly or through a switch), power for the Pi and the lidars,
+- a microSD card of at least 32 GB (everything on it will be erased),
+- a USB drive for the recordings, formatted as **exFAT** or **FAT32** (on Windows: right-click the drive → Properties → File system),
+- a monitor, keyboard and mouse for the Pi,
+- a Wi-Fi network with internet: the Ethernet socket belongs to the lidars,
+- a computer with an SD card reader for step 1.
+
+**Two habits for the Terminal (the window where you type commands):**
+
+- To paste a command, press **Ctrl + Shift + V** (Ctrl + V alone does not work there), then press **Enter**.
+- When `sudo` asks for a password, type the password from step 1 and press Enter. The characters are not shown while you type; that is normal.
+
+### Step 1. Write the system to the SD card (on your computer)
+
+1. Install **Raspberry Pi Imager** from <https://www.raspberrypi.com/software/> and start it.
+2. **Raspberry Pi Device:**
+   - If your scanner has a **Raspberry Pi 5**, choose **Raspberry Pi 5**.
+   - If your scanner has a **Raspberry Pi 4**, choose **Raspberry Pi 4**.
+3. **Operating System:** choose **Raspberry Pi OS (other)**, then **Raspberry Pi OS (Legacy, 64-bit)**. Its description must contain the word **Bookworm**. Do not choose the first item of the list: it is a newer system (Trixie) on which the package does not install.
+4. **Storage:** choose the SD card. Check its size so you do not erase another drive.
+5. When Imager offers to customise the system (OS customisation), fill in:
+   - hostname: `mandeye`,
+   - username and password: choose them and **write them down**,
+   - Wi-Fi: the name and password of your network, and your country,
+   - time zone and keyboard layout: yours.
+6. Write the card. Wait for the message that the write finished, then take the card out.
+
+### Step 2. First start of the Pi
+
+1. Put the SD card into the Pi. Connect the monitor, keyboard, mouse, the lidars (to the Ethernet socket) and the **USB drive for recordings**. Switch on the lidars.
+2. Switch on the Pi. The first start takes a few minutes and the Pi may restart once by itself.
+3. When the desktop appears and a window about the inserted USB drive opens, close that window.
+4. Check the Wi-Fi icon in the top right corner. If it shows no connection, click it and choose your network.
+
+### Step 3. Download the package (on the Pi)
+
+1. Open the web browser on the Pi (the globe icon in the top bar).
+2. Open the page with the package you were given: a release page, or the package comment of a pull request. Click the file whose name begins with `mandeye-multisensor` and ends with `.deb`. The browser saves it in the **Downloads** folder. If the browser asks whether to keep the file, choose **Keep**.
+3. Keep that page open: you need the **SHA-256** shown next to the file in the next point.
+4. Open the **Terminal**: the black icon with `>_` in the top bar, or press **Ctrl + Alt + T**. Paste this command:
+
+   ```bash
+   sha256sum "$(ls -t "$(xdg-user-dir DOWNLOAD)"/mandeye-multisensor*.deb | head -n 1)"
+   ```
+
+   The command prints a long code and the file name.
+
+   - If the code is **the same** as the SHA-256 on the page (compare the first 6 and the last 6 characters), go to step 4.
+   - If the code **is different**, the download is damaged: delete the file from the Downloads folder and repeat this step.
+   - If you see `No such file or directory`, the download did not finish or went elsewhere: repeat point 2 of this step.
+
+### Step 4. Install and set up (one command)
+
+Paste this command into the Terminal:
+
+```bash
+sudo apt update && sudo apt install -y "$(ls -t "$(xdg-user-dir DOWNLOAD)"/mandeye-multisensor*.deb | head -n 1)" && sudo mandeye-setup
+```
+
+It installs the newest downloaded package and starts **mandeye-setup**, which does the rest by itself (see [What mandeye-setup does](#what-mandeye-setup-does)). It takes 2 to 10 minutes. Many lines scroll by; a line beginning with `N: Download is performed unsandboxed as root` is normal.
+
+The setup asks a question only in these cases:
+
+| The setup shows | What to do |
+|---|---|
+| `Several USB drives are connected` and a numbered list | Type the number of the drive for recordings and press Enter. |
+| `No USB drive found` | Plug in the USB drive for recordings, wait 5 seconds and press Enter. |
+| `The drive is in use` | Close every window that shows the drive's files (file manager, text editor) and press Enter. |
+| `the internet now goes through the Ethernet socket` | Type `n` and press Enter. Connect the Pi to Wi-Fi (step 2, point 4), then paste: `sudo mandeye-setup` |
+
+The setup ends in one of two ways:
+
+- **A yellow frame `THE PI MUST RESTART ONCE`** (always on the first installation): press Enter. The Pi restarts. Go to step 5.
+- **A green frame `MANDEYE IS READY`**: go to step 6.
+
+### Step 5. After the restart
+
+Open the Terminal again and paste:
+
+```bash
+sudo mandeye-setup
+```
+
+The setup checks what it has done, starts the scanner program and waits for it for 1 to 2 minutes. It ends with the green frame **MANDEYE IS READY**. If it shows the yellow restart frame a second time, take a photo of the screen and report it.
+
+### Step 6. Check the result
+
+Read the line `Lidars found:` in the green frame.
+
+- If the number equals the number of lidars on your scanner, the installation is complete. Go to [Record and open your first scan](#record-and-open-your-first-scan).
+- If it is lower (or `0`), check the lidar power, the Ethernet cable and the switch, then paste `sudo mandeye-setup` again.
+
+If the scanner has a display and it shows `LIDAR COUNT ERROR`, press any button: the scanner then works with the lidars it found until it is switched off. See [Fewer lidars than LIDAR COUNT](#fewer-lidars-than-lidar-count).
+
+The scanner program now starts by itself at every power-on. Nothing in the Terminal is needed for recording.
+
+### If the setup stops
+
+The setup prints `SETUP STOPPED:` and the reason in red. Nothing is broken: fix the cause and paste `sudo mandeye-setup` again; it continues where it stopped.
+
+| Reason contains | What to do |
+|---|---|
+| `The package needs Raspberry Pi OS Bookworm 64-bit` | The wrong system is on the card. Repeat step 1 and choose **Raspberry Pi OS (Legacy, 64-bit)**. |
+| `The setup covers Raspberry Pi 4 and Raspberry Pi 5` | This board needs the [manual installation](#manual-installation-other-boards-and-custom-wiring). |
+| `uses ntfs` (or another file system) | Copy your files off the USB drive, format it as **exFAT** on a computer (Windows: right-click the drive → Format → File system: exFAT), plug it back into the Pi and run the setup again. |
+| `the scanner is recording` | Stop the recording, wait until the write LED goes out, run the setup again. |
+| anything else | Take a photo of the screen and report it. |
+
+If the `sudo apt` part of the command fails (red lines beginning with `E:`), check the Wi-Fi connection and paste the whole command from step 4 again.
+
+### Another USB drive
+
+The setup remembers **one** USB drive. To record onto a different drive: plug it in, open the Terminal and paste `sudo mandeye-setup`. The setup asks which drive to use if several are connected.
+
+### Update to a newer package
+
+1. Finish any recording and wait until the write LED goes out.
+2. Download the new package (step 3).
+3. Paste this command. It stops the scanner program, installs the newest downloaded package and runs the setup, which keeps your settings and starts the program again:
+
+   ```bash
+   sudo systemctl stop mandeye_controller && sudo apt update && sudo apt install -y "$(ls -t "$(xdg-user-dir DOWNLOAD)"/mandeye-multisensor*.deb | head -n 1)" && sudo mandeye-setup
+   ```
+
+### What mandeye-setup does
+
+You do not need this to install; it lists what changes on the Pi. Every step is checked again when the setup runs again, so repeating it is safe.
+
+1. Checks the system (Raspberry Pi OS Bookworm, 64-bit) and the board (Raspberry Pi 4 or 5). Stops the scanner program if it runs and is not recording.
+2. Writes the standard wiring of the board to `/etc/mandeye/device.json`. An existing file is kept, so your own changes survive.
+3. Pi 5: turns on the serial port for the lidar time sync (`dtoverlay=uart1-pi5` in `/boot/firmware/config.txt`). Turns on I2C for the display. Gives the account access to the pins, serial ports, I2C and camera. These need one restart.
+4. Creates the lidar network `mandeye-livox` on the Ethernet socket with the address `192.168.1.5`.
+5. Sets the USB drive to open at `/media/usb` at every start and whenever it is plugged in (`/etc/fstab` and `/etc/udev/rules.d/99-mandeye-usb.rules`). The first change of each system file keeps a copy of the original (`/etc/fstab.before-mandeye`, `/boot/firmware/config.txt.before-mandeye`).
+6. Runs `mandeye-activate`, which checks everything once more and starts the scanner program at every power-on. Turns on the display service when a display answers at I2C address 0x3C or 0x3D, and one camera service per camera found.
+7. Waits for the scanner program and shows its state and the lidars found.
+
+### Standard wiring
+
+The setup uses this wiring. Pin numbers are the physical pins of the 40-pin header; GPIO numbers are in brackets. For other wiring, change `/etc/mandeye/device.json` afterwards (see the [manual installation](#manual-installation-other-boards-and-custom-wiring), step 4), then run `sudo mandeye-setup` again.
+
+| Part | Raspberry Pi 5 | Raspberry Pi 4 |
+|---|---|---|
+| Stationary scan LED | pin 37 (GPIO 26) | pin 37 (GPIO 26) |
+| Write LED | pin 35 (GPIO 19) | pin 35 (GPIO 19) |
+| Continuous scan LED | pin 33 (GPIO 13) | pin 33 (GPIO 13) |
+| Buzzer | pin 32 (GPIO 12) | pin 32 (GPIO 12) |
+| Stationary (stop scan) button, to GND | pin 29 (GPIO 5) | pin 29 (GPIO 5) |
+| Continuous scanning button, to GND | pin 31 (GPIO 6) | pin 31 (GPIO 6) |
+| Lidar time sync (fake PPS): pulse | pin 11 (GPIO 17) | not used |
+| Lidar time sync (fake PPS): time text (UART1 TX) | pin 27 (GPIO 0) | not used |
+| OLED display (SSD1306, I2C) | SDA pin 3, SCL pin 5, 3.3 V pin 1, GND pin 6 | the same |
+
+On the Raspberry Pi 4 example, the continuous scanning button ends a recording after **three** presses; on the Pi 5 after one (`stop_presses` in `/etc/mandeye/device.json`).
 
 ## Download and verify the field package
 
@@ -28,7 +190,9 @@ dpkg-deb -f "./$package" Package Version Architecture
 
 The package identifies itself as `mandeye-multisensor`, architecture `arm64`. Record its Debian version as well as the checksum. After installation, compare it with `dpkg-query -W mandeye-multisensor`.
 
-## Install on a new Raspberry Pi
+## Manual installation (other boards and custom wiring)
+
+On a Raspberry Pi 4 or 5 with the standard wiring, [mandeye-setup](#install-on-a-raspberry-pi-4-or-5-step-by-step) does all of this. Use these steps for Compute Module carriers, other wiring or an existing system you want to keep under your own control.
 
 1. Log in using the existing account that will operate the scanner. Install the verified file. The controller waits for configuration.
 
@@ -77,6 +241,8 @@ The package identifies itself as `mandeye-multisensor`, architecture `arm64`. Re
    Activation starts the controller, enables it at boot and starts the configured PPS services. If it reports a device permission error, use `id` and `ls -l` on the named device to check group access. For devices owned by `gpio` or `dialout`, an administrator can grant the operator access with `sudo usermod -aG <group> "$(id -un)"` from that account. Log in again before the wiring demos. After correcting an error, repeat activation. Continue with [your first scan](#record-and-open-your-first-scan).
 
 ## Update a working scanner
+
+For a scanner installed with `mandeye-setup`, use [Update to a newer package](#update-to-a-newer-package) instead.
 
 1. Identify the service actually running the controller. Check its account, executable, local overrides and boot policy. Use its real name throughout.
 

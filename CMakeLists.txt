@@ -239,7 +239,7 @@ if(MANDEYE_STRICT_BUILD)
     endforeach()
 endif()
 
-install(PROGRAMS packing/mandeye-activate DESTINATION /usr/sbin)
+install(PROGRAMS packing/mandeye-activate packing/mandeye-setup DESTINATION /usr/sbin)
 install(PROGRAMS packing/vendor-selected packing/mandeye-storage DESTINATION /usr/lib/mandeye)
 install(FILES extras/picamera2/camera.py DESTINATION /opt/mandeye/extras/picamera2)
 install(FILES extras/picamera2/services/mandeye_picamera.service DESTINATION /usr/lib/systemd/system)
