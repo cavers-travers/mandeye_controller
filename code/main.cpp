@@ -1,6 +1,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <filesystem>
 #include <initializer_list>
 #include <map>
 #include <mutex>
@@ -64,8 +65,11 @@ std::string lidarSDKToUse;
 hardware::DeviceConfig device;
 std::atomic<mandeye::States> app_state{mandeye::States::WAIT_FOR_RESOURCES};
 
-//! Free space recording keeps on the drive. Below it recording stops and the drive counts as full.
-constexpr float kMinFreeMb = 1024.f;
+//! Below this free space the next file may not fit, so the drive counts as full: a recording stops
+//! in an orderly way with its last file whole, and a new one cannot start.
+constexpr float kMinFreeMb = 100.f;
+//! A chunk covers 5 s; saving it for longer than this means the Raspberry does not keep up.
+constexpr std::chrono::seconds kSlowSave{4};
 //! A lidar whose packet rate drops below this share of its usual rate is reported as DATA LOW.
 constexpr double kDataLowRatio = 0.7;
 //! The warning buzzer sounds once per this period while a warning lasts.
@@ -75,6 +79,8 @@ std::mutex problemsMutex;
 std::string errorReason; //! Short reason of LIDAR_ERROR or USB_IO_ERROR, shown on the OLED
 std::string lidarErrorReason; //! Why isLidarError was set
 std::vector<std::string> activeWarnings; //! Problems that do not stop recording
+std::string recordingDirectory; //! continuousScanning directory of this session, for the camera check
+std::atomic<bool> saveSlow{false}; //! The last chunk took longer than kSlowSave to save
 
 void setErrorReason(const std::string& reason)
 {
@@ -432,6 +438,10 @@ void stateWatcher()
 		{
 			mandeye::publisherPtr->SetWorkingDirectory(stopScanDirectory, continousScanDirectory);
 		}
+		{
+			std::lock_guard<std::mutex> lock(problemsMutex);
+			recordingDirectory = continousScanDirectory;
+		}
 		return true;
 	};
 	// Returns true while waiting for a drive that was missing or full.
@@ -664,7 +674,10 @@ void stateWatcher()
 
 				chunkStart = std::chrono::steady_clock::now();
 
-				if(saveChunk(retrieveChunk(false), continousScanDirectory, chunkNumber))
+				const auto saveStart = std::chrono::steady_clock::now();
+				const bool saved = saveChunk(retrieveChunk(false), continousScanDirectory, chunkNumber);
+				saveSlow = std::chrono::steady_clock::now() - saveStart > kSlowSave;
+				if(saved)
 				{
 					++chunkNumber;
 					// Stop in an orderly way while the last chunk still fits, instead of failing mid-write.
@@ -824,34 +837,58 @@ void stateWatcher()
 	}
 }
 
-//! Watches the lidars while the scanner runs and keeps the list of warnings: problems that do not stop
-//! recording. While a warning lasts the buzzer sounds 1 s every kWarningBeepPeriod.
+//! Watches the scanner while it runs and keeps the list of warnings: problems that do not stop recording.
+//! While a warning lasts the buzzer sounds 1 s every kWarningBeepPeriod.
 void healthWatcher()
 {
 	using namespace std::chrono_literals;
 	using Clock = std::chrono::steady_clock;
-	constexpr auto kRateWindow = 5s;
+	namespace fs = std::filesystem;
+	constexpr auto kWindow = 5s; // lidar rates, drive and cameras are checked this often
+	constexpr double kHotC = 80.0; // PI HOT from this CPU temperature...
+	constexpr double kCoolC = 75.0; // ...until it falls below this one
+	constexpr double kMaxClockSpread = 0.05; // s; synchronized lidars differ by about a millisecond
+	constexpr auto kDriveLowTime = 15min;
+	constexpr auto kRateMinTime = 30s; // the drive write rate is measured over at least this time
+	constexpr auto kCameraSilence = 15s;
 
 	std::map<uint16_t, uint64_t> lastCounters;
 	std::map<uint16_t, double> usualRate; // packets per second, the best seen for each lidar
 	std::map<uint16_t, int> lowWindows; // consecutive windows below kDataLowRatio
 	std::vector<std::string> rateWarnings;
 	auto lastSample = Clock::now();
+	int unsyncedChecks = 0;
+	bool piHot = false;
+	bool recording = false;
+	auto recordingStart = Clock::now();
+	float freeAtStartMb = -1;
+	double mbPerSecond = 0; // drive write rate of the current or last recording, 0 = unknown
+	std::map<std::string, std::pair<size_t, Clock::time_point>> cameraFiles; // per CAMERA_* dir: files, when it last grew
+	std::vector<std::string> cameraWarnings;
 	auto lastBeep = Clock::now() - kWarningBeepPeriod;
 	std::vector<std::string> published;
 
 	while(isRunning)
 	{
 		std::this_thread::sleep_for(500ms);
-		if(!lidarClientPtr)
-			continue;
 		const auto now = Clock::now();
+		const States state = app_state;
+		const bool recordingNow = state == States::SCANNING || state == States::STOPPING_STAGE_1 || state == States::STOPPING_STAGE_2;
+		if(recordingNow && !recording)
+		{
+			recordingStart = now;
+			freeAtStartMb = fileSystemClientPtr ? fileSystemClientPtr->CheckAvailableSpace() : -1.f;
+			cameraFiles.clear();
+		}
+		recording = recordingNow;
 
-		// A lidar sends packets at a fixed rate whatever it sees, so a lower rate means lost data.
-		if(now - lastSample >= kRateWindow)
+		if(now - lastSample >= kWindow)
 		{
 			const double seconds = std::chrono::duration<double>(now - lastSample).count();
-			const auto counters = lidarClientPtr->getPacketCounters();
+			lastSample = now;
+
+			// A lidar sends packets at a fixed rate whatever it sees, so a lower rate means lost data.
+			const auto counters = lidarClientPtr ? lidarClientPtr->getPacketCounters() : std::map<uint16_t, uint64_t>{};
 			rateWarnings.clear();
 			for(const auto& [id, count] : counters)
 			{
@@ -871,12 +908,79 @@ void healthWatcher()
 					lowWindows[id] = 0;
 			}
 			lastCounters = counters;
-			lastSample = now;
+
+			// Drive write rate of this recording: lidars, cameras and anything else written meanwhile
+			if(recording && fileSystemClientPtr && now - recordingStart >= kRateMinTime)
+			{
+				const float freeMb = fileSystemClientPtr->CheckAvailableSpace();
+				if(freeAtStartMb > 0 && freeMb >= 0 && freeMb < freeAtStartMb)
+					mbPerSecond = (freeAtStartMb - freeMb) / std::chrono::duration<double>(now - recordingStart).count();
+			}
+
+			// A camera that saved photos in this recording and stopped
+			cameraWarnings.clear();
+			if(recording)
+			{
+				std::string directory;
+				{
+					std::lock_guard<std::mutex> lock(problemsMutex);
+					directory = recordingDirectory;
+				}
+				std::error_code ec;
+				for(fs::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec))
+				{
+					const std::string name = it->path().filename().string();
+					std::error_code ecType;
+					if(name.rfind("CAMERA_", 0) != 0 || !it->is_directory(ecType))
+						continue;
+					size_t files = 0;
+					std::error_code ecCount;
+					for(fs::directory_iterator file(it->path(), ecCount), fileEnd; !ecCount && file != fileEnd; file.increment(ecCount))
+						++files;
+					const auto [entry, added] = cameraFiles.try_emplace(name, files, now);
+					auto& [lastCount, lastGrowth] = entry->second;
+					if(files != lastCount)
+					{
+						lastCount = files;
+						lastGrowth = now;
+					}
+					else if(now - lastGrowth >= kCameraSilence)
+					{
+						cameraWarnings.push_back("CAM " + name.substr(7) + " STOPPED");
+					}
+				}
+			}
 		}
 
 		std::vector<std::string> warnings = rateWarnings;
-		for(const auto& warning : lidarClientPtr->getHealthWarnings())
+		if(lidarClientPtr)
+		{
+			for(const auto& warning : lidarClientPtr->getHealthWarnings())
+				warnings.push_back(warning);
+			// Ten checks in a row (5 s), so one late packet does not raise a warning.
+			const auto spread = lidarClientPtr->getClockSpread();
+			unsyncedChecks = spread && *spread > kMaxClockSpread ? unsyncedChecks + 1 : 0;
+			if(unsyncedChecks >= 10)
+				warnings.push_back("LIDARS NOT SYNCED");
+		}
+		const double cpuC = readCpuTemperature();
+		if(cpuC >= kHotC)
+			piHot = true;
+		else if(cpuC < kCoolC)
+			piHot = false;
+		if(piHot)
+			warnings.push_back("PI HOT");
+		if(recording && saveSlow)
+			warnings.push_back("SAVE SLOW");
+		if(mbPerSecond > 0 && fileSystemClientPtr && state != States::USB_IO_ERROR)
+		{
+			const float freeMb = fileSystemClientPtr->CheckAvailableSpace();
+			if(freeMb >= 0 && (freeMb - kMinFreeMb) / mbPerSecond < std::chrono::duration<double>(kDriveLowTime).count())
+				warnings.push_back("DRIVE LOW");
+		}
+		for(const auto& warning : cameraWarnings)
 			warnings.push_back(warning);
+
 		if(warnings != published)
 		{
 			published = warnings;
@@ -891,7 +995,6 @@ void healthWatcher()
 		}
 
 		// Errors have their own continuous signal; WAIT_FOR_RESOURCES is still checking the lidars.
-		const States state = app_state;
 		const bool quiet = state == States::LIDAR_ERROR || state == States::USB_IO_ERROR || state == States::WAIT_FOR_RESOURCES;
 		if(!warnings.empty() && !quiet && gpioClientPtr && !disableBuzzer && now - lastBeep >= kWarningBeepPeriod)
 		{

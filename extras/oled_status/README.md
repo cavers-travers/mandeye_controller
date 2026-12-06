@@ -14,7 +14,7 @@ Subscribes to the ZeroMQ status socket and redraws once a second (the drive is n
 | 4 | `DEC:1 PTS:1.98M` | Decimation step and point count of the last saved LAZ (`DEC:1` = every point kept) |
 | 5 | `CAM_0:120/85M` | Per `CAMERA_*` and `LEPTON_*` directory: file count / total MB. Warnings such as `!LIDAR 1 DIRTY` take turns with it, 2 s each. |
 
-`R` is the free space above the controller's 1 GB reserve divided by the average write rate of the recording, which includes lidars, cameras and stop scans. It appears 30 s into a recording, as `R--.--` before, and stays with the last rate between recordings. Above 99 hours it shows `R>99h`.
+`R` is the free space above the controller's 100 MB reserve (below it the drive counts as full) divided by the average write rate of the recording, which includes lidars, cameras and stop scans. It appears 30 s into a recording, as `R--.--` before, and stays with the last rate between recordings. Above 99 hours it shows `R>99h`.
 
 The errors and warnings are listed in the [main README](../../README.md#errors-and-warnings).
 

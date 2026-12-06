@@ -319,8 +319,8 @@ void LivoxClient::PointCloudCallback(uint32_t handle, const uint8_t dev_type, Li
 
 	LivoxClient* this_ptr = (LivoxClient*)client_data;
 
-	this_ptr->m_lastPointPacketSteadyNs.store(
-		std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+	const int64_t arrivalNs = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+	this_ptr->m_lastPointPacketSteadyNs.store(arrivalNs);
 	this_ptr->m_recivedPointMessages[handle]++;
 	const auto laser_id = this_ptr->handleToLidarId(handle);
 	if(laser_id < kMaxLidars)
@@ -338,6 +338,7 @@ void LivoxClient::PointCloudCallback(uint32_t handle, const uint8_t dev_type, Li
 			const auto& timestamp = toUint64.data;
 			saveTimeStamp(this_ptr, timestamp);
 			this_ptr->m_handleToLastTimestamp[handle] = toUint64.data;
+			this_ptr->m_handleToClockOffset[handle] = {static_cast<int64_t>(timestamp) - arrivalNs, arrivalNs};
 		}
 
 		if(this_ptr->m_bufferLivoxPtr == nullptr)
@@ -671,6 +672,26 @@ std::vector<std::string> LivoxClient::getHealthWarnings() const
 		}
 	}
 	return warnings;
+}
+
+std::optional<double> LivoxClient::getClockSpread() const
+{
+	const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+	std::lock_guard<std::mutex> lcK(m_bufferLidarMutex);
+	std::optional<int64_t> lowest, highest;
+	int lidars = 0;
+	for(const auto& [handle, offset] : m_handleToClockOffset)
+	{
+		const auto& [clockOffset, arrivalNs] = offset;
+		if(nowNs - arrivalNs > 1000000000LL)
+			continue; // this lidar is not sending; NO DATA reports it
+		lowest = std::min(lowest.value_or(clockOffset), clockOffset);
+		highest = std::max(highest.value_or(clockOffset), clockOffset);
+		++lidars;
+	}
+	if(lidars < 2)
+		return std::nullopt;
+	return double(*highest - *lowest) / 1e9;
 }
 
 uint16_t LivoxClient::handleToLidarId(uint32_t handle) const

@@ -4,6 +4,7 @@
 #include <map>
 #include <memory>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <stdint.h>
 #include <string>
 #include <vector>
@@ -100,6 +101,13 @@ public:
 	virtual std::map<uint16_t, uint64_t> getPacketCounters() const
 	{
 		return {};
+	}
+
+	//! With two or more lidars sending data: the largest difference between their clocks, in seconds.
+	//! Synchronized lidars (PPS, PTP) differ by milliseconds; otherwise each counts from its own power-on.
+	virtual std::optional<double> getClockSpread() const
+	{
+		return std::nullopt;
 	}
 
 	//! Problems the lidars report about themselves, e.g. "LIDAR 1 DIRTY". Recording goes on.

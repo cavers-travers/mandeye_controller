@@ -152,7 +152,7 @@ An error stops the scanner. Its LEDs and the buzzer go 1 s on, 1 s off, for as l
 | `LIDAR_ERROR` | `NO TIME SYNC` | `wait_for_lidar_sync` is set and the lidars did not report synchronization within 60 s. |
 | `USB_IO_ERROR` | `NO DRIVE` | No recording drive is mounted. Clears when one is. |
 | `USB_IO_ERROR` | `READ ONLY` | The drive is mounted but not writable. |
-| `USB_IO_ERROR` | `DRIVE FULL` | Less than 1 GB is free. A recording stops in an orderly way, with its last chunk saved, when free space falls below this. Clears when a drive with space is mounted. |
+| `USB_IO_ERROR` | `DRIVE FULL` | Less than 100 MB is free, so the next file may not fit. A recording stops there in an orderly way, with its last file whole. Clears when a drive with space is mounted. |
 | `USB_IO_ERROR` | `CANNOT WRITE`, `WRITE FAILED` | The session directories could not be created, or a file could not be written. Check the drive and restart. |
 
 A warning does not stop recording. The buzzer sounds for 1 s every 20 s while one lasts, except during an error and the startup lidar check. `/json/status` lists them in `warnings`; lidars are numbered as in `lidarNNNN.sn`.
@@ -164,6 +164,11 @@ A warning does not stop recording. The buzzer sounds for 1 s every 20 s while on
 | `LIDAR n DIRTY` | The lidar reports a dirty window (Livox health code 0x0104). Clean it. |
 | `LIDAR n HOT` | The lidar reports a high temperature (Livox health codes 0x0102, 0x0103, 0x0111, 0x0112, 0x0114, 0x0115). |
 | `LIDAR n FAULT xxxx` | The lidar reports another error or fatal health code. See the [Mid-360 health codes](https://livox-wiki-en.readthedocs.io/en/latest/tutorials/new_product/mid360/hms_code_mid360.html). |
+| `LIDARS NOT SYNCED` | For 5 s the clocks of two lidars differed by more than 50 ms. Synchronized lidars differ by about a millisecond; check the PPS or PTP source. |
+| `DRIVE LOW` | At the write rate of the current or last recording, less than 15 minutes of recording are left before `DRIVE FULL`. |
+| `CAM n STOPPED` | During a recording, `CAMERA_n` received no file for 15 s after it had started saving photos. |
+| `SAVE SLOW` | During a recording, saving the last 5 s chunk took longer than 4 s: the computer does not keep up. |
+| `PI HOT` | The Raspberry Pi CPU is at 80 °C or more; clears below 75 °C. |
 
 All health codes a Livox lidar reports, including those that raise no warning, are listed under `lidar.multi.hms` in `/json/status`.
 

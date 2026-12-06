@@ -46,6 +46,9 @@ public:
 	//! Lidar health codes (HMS) that the operator should act on, e.g. "LIDAR 1 DIRTY"
 	std::vector<std::string> getHealthWarnings() const override;
 
+	//! Largest difference between the clocks of the lidars that sent data in the last second
+	std::optional<double> getClockSpread() const override;
+
 	// mandeye_utils::TimeStampProvider overrides ...
 	double getTimestamp() override;
 	double getSessionDuration() override;
@@ -58,7 +61,7 @@ private:
 	bool isDone{false};
 	std::thread m_livoxWatchThread;
 	std::mutex m_bufferImuMutex;
-	std::mutex m_bufferLidarMutex;
+	mutable std::mutex m_bufferLidarMutex;
 
 	LidarPointsBufferPtr m_bufferLivoxPtr{nullptr};
 	LidarIMUBufferPtr m_bufferIMUPtr{nullptr};
@@ -88,6 +91,9 @@ private:
 	std::unordered_map<uint32_t, std::array<uint32_t, 8>> m_hmsCodes;
 
 	std::unordered_map<uint32_t, uint64_t> m_handleToLastTimestamp;
+	//! Per handle: lidar time minus steady_clock time at the last packet, and that steady_clock time (ns).
+	//! Guarded by m_bufferLidarMutex.
+	std::unordered_map<uint32_t, std::pair<int64_t, int64_t>> m_handleToClockOffset;
 	std::unordered_map<uint32_t, std::string> m_handleToSerialNumber;
 	double m_time_diff;
 	//! This is a set of serial numbers that we have already seen, its used to find lidarId
