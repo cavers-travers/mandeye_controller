@@ -100,6 +100,8 @@ GpioClient::GpioClient(const DeviceConfig& device, bool sim)
 					}
 					else
 					{
+						if(buttonData.m_pressed)
+							callbacks = buttonData.m_releaseCallbacks;
 						buttonData.m_pressed = false;
 						buttonData.m_pressedTime = 0;
 					}
@@ -191,6 +193,15 @@ void GpioClient::addButtonCallback(hardware::BUTTON btn, const std::string& call
 
 	if(it != m_buttons.end())
 		it->second.m_callbacks[callbackName] = callback;
+}
+
+void GpioClient::addButtonReleaseCallback(hardware::BUTTON btn, const std::string& callbackName, const std::function<void()>& callback)
+{
+	std::lock_guard<std::mutex> lck{m_lock};
+	auto it = m_buttons.find(btn);
+
+	if(it != m_buttons.end())
+		it->second.m_releaseCallbacks[callbackName] = callback;
 }
 
 void GpioClient::beep(const std::vector<int>& durations)

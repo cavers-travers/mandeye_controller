@@ -160,7 +160,8 @@ add_executable(control_program code/main.cpp code/gnss.cpp code/web_page.h
         ${LIDAR_SOURCES}
         ${LIDAR_SOURCES}
         code/gpios.cpp code/FileSystemClient.cpp code/save_laz.cpp code/save_data.cpp
-        code/utils/TimeStampReceiver.cpp code/publisher.cpp)
+        code/utils/TimeStampReceiver.cpp code/publisher.cpp
+        code/settings.cpp code/event_log.cpp)
 
 set(CMAKE_CXX_LINK_FLAGS "${CMAKE_CXX_LINK_FLAGS} -latomic " )
 

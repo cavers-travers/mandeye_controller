@@ -17,6 +17,10 @@ constexpr const char* POINTS = "points";
 constexpr const char* ERROR_REASON = "errorReason";
 constexpr const char* WARNINGS = "warnings";
 constexpr const char* MIN_FREE_MB = "minFreeMb";
+constexpr const char* SCREEN = "screen"; // lines replacing the OLED status: settings menu, questions
+constexpr const char* SETTINGS = "settings"; // summary of MANDEYE_CONFIG.txt, e.g. "10s DEC1 CAM0.5 L2"
+constexpr const char* SETTINGS_MENU = "settingsMenu"; // pressing both buttons opens the settings menu
+constexpr const char* CAMERA_INTERVAL_MS = "cameraIntervalMs"; // time between photos
 constexpr const char* MODE_SCANNING = "SCANNING";
 constexpr const char* MODE_STOPPING = "STOPPING";
 } // namespace keys

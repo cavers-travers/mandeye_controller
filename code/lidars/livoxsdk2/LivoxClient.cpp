@@ -639,6 +639,12 @@ std::unordered_map<uint32_t, std::string> LivoxClient::getSerialNumberToLidarIdM
 	return ret;
 }
 
+std::optional<int> LivoxClient::detectedLidarCount() const
+{
+	std::lock_guard<std::mutex> lcK(m_lidarInfoMutex);
+	return static_cast<int>(m_LivoxLidarInfo.size());
+}
+
 std::map<uint16_t, uint64_t> LivoxClient::getPacketCounters() const
 {
 	std::lock_guard<std::mutex> lcK(m_lidarInfoMutex);

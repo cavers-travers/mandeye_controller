@@ -29,6 +29,12 @@ public:
 	void SetWarnings(const std::vector<std::string>& warnings);
 	//! Free space the controller keeps on the drive; recording stops below it.
 	void SetMinFreeMb(float minFreeMb);
+	//! Lines the OLED shows instead of its status (settings menu, lidar count question); empty for the status.
+	void SetScreen(const std::vector<std::string>& lines);
+	//! Settings summary for the OLED, and whether pressing both buttons opens the settings menu.
+	void SetSettingsInfo(const std::string& summary, bool menuAvailable);
+	//! Time between photos the cameras should use now.
+	void SetCameraIntervalMs(int intervalMs);
 
 private:
 	void worker();
@@ -41,6 +47,10 @@ private:
 	std::string m_errorReason;
 	std::vector<std::string> m_warnings;
 	float m_minFreeMb{0};
+	std::vector<std::string> m_screen;
+	std::string m_settingsSummary;
+	bool m_menuAvailable{false};
+	int m_cameraIntervalMs{0}; // 0 until the settings are known
 	zmq::context_t m_context;
 	zmq::socket_t m_publisher;
 	std::thread m_thread;

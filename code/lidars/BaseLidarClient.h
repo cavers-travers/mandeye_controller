@@ -115,6 +115,12 @@ public:
 	{
 		return {};
 	}
+
+	//! Lidars found on the network; nullopt if the client cannot tell, and then the count is not checked.
+	virtual std::optional<int> detectedLidarCount() const
+	{
+		return std::nullopt;
+	}
 };
 
 } // namespace mandeye

@@ -47,6 +47,11 @@ void Publisher::worker()
 			data["errorReason"] = m_errorReason;
 			data["warnings"] = m_warnings;
 			data["minFreeMb"] = m_minFreeMb;
+			data["screen"] = m_screen;
+			data["settings"] = m_settingsSummary;
+			data["settingsMenu"] = m_menuAvailable;
+			if(m_cameraIntervalMs > 0)
+				data["cameraIntervalMs"] = m_cameraIntervalMs;
 			m_lastTime = time;
 		}
 		else
@@ -55,6 +60,8 @@ void Publisher::worker()
 			std::unique_lock<std::mutex> lock(m_mutex);
 			data["time"] = static_cast<uint64_t>(time * 1e9);
 			data["dur"] = static_cast<uint64_t>(elapsed * 1e9);
+			// The menu follows the buttons, so it goes out with every report.
+			data["screen"] = m_screen;
 		}
 		publish(data);
 		std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -92,6 +99,22 @@ void Publisher::SetMinFreeMb(float minFreeMb)
 {
 	std::unique_lock<std::mutex> lock(m_mutex);
 	m_minFreeMb = minFreeMb;
+}
+void Publisher::SetScreen(const std::vector<std::string>& lines)
+{
+	std::unique_lock<std::mutex> lock(m_mutex);
+	m_screen = lines;
+}
+void Publisher::SetSettingsInfo(const std::string& summary, bool menuAvailable)
+{
+	std::unique_lock<std::mutex> lock(m_mutex);
+	m_settingsSummary = summary;
+	m_menuAvailable = menuAvailable;
+}
+void Publisher::SetCameraIntervalMs(int intervalMs)
+{
+	std::unique_lock<std::mutex> lock(m_mutex);
+	m_cameraIntervalMs = intervalMs;
 }
 
 } // namespace mandeye

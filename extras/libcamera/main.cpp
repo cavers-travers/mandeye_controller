@@ -200,6 +200,20 @@ void clientThread()
 		{
 			global::continousScanTarget = j[mandeye::extras::keys::CONTINUOUS_SCAN_DIRECTORY].get<std::string>();
 		}
+		// CAMERA INTERVAL from MANDEYE_CONFIG.txt, raised by the controller while saving falls behind
+		if(j.contains(mandeye::extras::keys::CAMERA_INTERVAL_MS))
+		{
+			const auto rateMs = j[mandeye::extras::keys::CAMERA_INTERVAL_MS].get<uint32_t>();
+			static uint32_t lastRateMs = 0;
+			// Set every time: starting the camera reads rateMs from its config file again.
+			if(rateMs > 0)
+				global::cam.setRateMs(rateMs);
+			if(rateMs > 0 && rateMs != lastRateMs)
+			{
+				lastRateMs = rateMs;
+				std::cout << "Photo interval " << rateMs << " ms from the controller" << std::endl;
+			}
+		}
 	});
 }
 

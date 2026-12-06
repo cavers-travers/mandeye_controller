@@ -16,6 +16,6 @@ struct LazStats
 	nlohmann::json produceStatus() const;
 };
 
-// With decimate, a buffer above 4M points is written as every n-th point (about 2M points).
-std::optional<LazStats> saveLaz(const std::string& filename, LidarPointsBufferPtr buffer, bool decimate = true);
+// Writes every decimationStep-th point; 1 keeps every point. There is no other thinning.
+std::optional<LazStats> saveLaz(const std::string& filename, LidarPointsBufferPtr buffer, int decimationStep = 1);
 } // namespace mandeye

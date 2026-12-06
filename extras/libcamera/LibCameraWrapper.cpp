@@ -380,7 +380,7 @@ bool LibCameraWrapper::start(int camNo, nlohmann::json config, StreamRole role)
 	if(config.contains("rateMs"))
 	{
 		m_rateMs = config["rateMs"].get<uint32_t>();
-		std::cout << "Setting rate to " << m_rateMs << std::endl;
+		std::cout << "Setting rate to " << m_rateMs.load() << std::endl;
 	}
 	m_camera->start(&m_controlList);
 	return true;
@@ -416,7 +416,7 @@ void LibCameraWrapper::requestComplete(Request* request)
 
 	const auto now = std::chrono::steady_clock::now();
 	const auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(now - m_FrameStart);
-	if(duration.count() > m_rateMs)
+	if(duration.count() > m_rateMs.load())
 	{
 		m_FrameStart = std::chrono::steady_clock::now();
 		nlohmann::json metadataDump;
@@ -532,7 +532,7 @@ nlohmann::json LibCameraWrapper::getCameraConfig()
 		return config;
 	config["id"] = m_camera->id();
 	config["controls_info"] = {};
-	config["rateMs"] = m_rateMs;
+	config["rateMs"] = m_rateMs.load();
 	config["picamera"]["_Note1"] = "Here User can adjust setting of their camera!";
 	for(auto const& control : m_controlsInfo)
 	{

@@ -47,7 +47,7 @@ private:
 
 	//! Adjust the system clock offset based on monotonic clock to @m_monoOffset
 	void AdjustSystemClock();
-	uint32_t m_rateMs = 500;
+	std::atomic<uint32_t> m_rateMs{500}; //!< set by the camera thread's config or by the controller
 	std::thread m_captureThread;
 
 public:
@@ -61,6 +61,11 @@ public:
 		m_callback = std::move(cb);
 	}
 	nlohmann::json getCameraConfig();
+	//! Time between saved frames; the controller sends it from MANDEYE_CONFIG.txt.
+	void setRateMs(uint32_t rateMs)
+	{
+		m_rateMs = rateMs;
+	}
 	libcamera::ControlList& getControlList()
 	{
 		return m_controlList;

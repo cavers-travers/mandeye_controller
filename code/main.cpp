@@ -3,17 +3,23 @@
 #include <chrono>
 #include <filesystem>
 #include <initializer_list>
+#include <iomanip>
 #include <map>
 #include <mutex>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <ostream>
+#include <sstream>
 #include <stdint.h>
 #include <thread>
 #include <tuple>
 #include <vector>
 
+#include "../extras/utils/I2cProbe.h"
+#include "event_log.h"
 #include "save_data.h"
 #include "save_laz.h"
+#include "settings.h"
 #include "state.h"
 #include <FileSystemClient.h>
 
@@ -68,8 +74,17 @@ std::atomic<mandeye::States> app_state{mandeye::States::WAIT_FOR_RESOURCES};
 //! Below this free space the next file may not fit, so the drive counts as full: a recording stops
 //! in an orderly way with its last file whole, and a new one cannot start.
 constexpr float kMinFreeMb = 100.f;
-//! A chunk covers 5 s; saving it for longer than this means the Raspberry does not keep up.
-constexpr std::chrono::seconds kSlowSave{4};
+//! Saving a chunk for longer than this share of its length means the Raspberry falls behind the lidars...
+constexpr double kBehindRatio = 0.9;
+//! ...and below this share for kCatchUpChunks chunks in a row it keeps up again with one step less.
+constexpr double kCatchUpRatio = 0.45;
+constexpr int kCatchUpChunks = 3;
+//! Below this much free RAM the waiting data is reduced the same way.
+constexpr long kMinAvailableMemoryMb = 400;
+//! The most steps the decimation and the camera interval are raised by automatically.
+constexpr int kMaxAutoLevel = 5;
+//! The settings menu closes without saving after this long without a button press.
+constexpr std::chrono::seconds kMenuTimeout{60};
 //! A lidar whose packet rate drops below this share of its usual rate is reported as DATA LOW.
 constexpr double kDataLowRatio = 0.7;
 //! The warning buzzer sounds once per this period while a warning lasts.
@@ -80,20 +95,44 @@ std::string errorReason; //! Short reason of LIDAR_ERROR or USB_IO_ERROR, shown 
 std::string lidarErrorReason; //! Why isLidarError was set
 std::vector<std::string> activeWarnings; //! Problems that do not stop recording
 std::string recordingDirectory; //! continuousScanning directory of this session, for the camera check
-std::atomic<bool> saveSlow{false}; //! The last chunk took longer than kSlowSave to save
+EventLog eventLog; //! LOG.txt on the recording drive
+
+std::mutex settingsMutex;
+Settings currentSettings; //! as in MANDEYE_CONFIG.txt on the recording drive
+std::atomic<bool> settingsProblem{false}; //! the file had values that are not allowed
+std::atomic<bool> displayPresent{false}; //! an OLED answers on I2C, so the settings menu can be used
+//! Steps by which the decimation and the camera interval are raised while the Raspberry falls behind.
+std::atomic<int> autoLevel{0};
+std::atomic<bool> lidarCountChecked{false}; //! the lidars have been counted after start
+std::atomic<int> acceptedLidarCount{-1}; //! fewer lidars accepted by the operator on the display, until power off
+
+Settings getSettings()
+{
+	std::lock_guard<std::mutex> lock(settingsMutex);
+	return currentSettings;
+}
 
 void setErrorReason(const std::string& reason)
 {
+	std::string previous;
 	{
 		std::lock_guard<std::mutex> lock(problemsMutex);
 		if(errorReason == reason)
 			return;
+		previous = errorReason;
 		errorReason = reason;
 	}
 	if(publisherPtr)
 		publisherPtr->SetErrorReason(reason);
 	if(!reason.empty())
+	{
 		std::cerr << "Error reason: " << reason << std::endl;
+		eventLog.add("ERROR", reason);
+	}
+	else
+	{
+		eventLog.add("CLEARED", previous);
+	}
 }
 
 //! Marks the lidar as failed; the first reason is kept.
@@ -120,6 +159,235 @@ bool isDriveFull()
 }
 
 using json = nlohmann::json;
+
+std::filesystem::path repositoryFile(const std::string& name)
+{
+	return std::filesystem::path(fileSystemClientPtr ? fileSystemClientPtr->GetRepository() : std::string(MANDEYE_REPO)) / name;
+}
+
+//! The drive is mounted and writable, so files go to it and not to the SD card.
+bool driveReady()
+{
+	std::string reason;
+	return fileSystemClientPtr && fileSystemClientPtr->IsRecordingDriveReady(reason);
+}
+
+//! The decimation in use: the setting, raised by level steps while the Raspberry falls behind.
+int effectiveDecimation(const Settings& s, int level)
+{
+	return settings::stepUp(settings::kDecimations, s.decimation, level);
+}
+int effectiveDecimation(const Settings& s)
+{
+	return effectiveDecimation(s, autoLevel);
+}
+
+//! The camera interval in use: the setting, raised by level steps while the Raspberry falls behind.
+int effectiveCameraIntervalMs(const Settings& s, int level)
+{
+	return settings::stepUp(settings::kCameraIntervalsMs, s.cameraIntervalMs, level);
+}
+int effectiveCameraIntervalMs(const Settings& s)
+{
+	return effectiveCameraIntervalMs(s, autoLevel);
+}
+
+void publishSettings()
+{
+	const Settings s = getSettings();
+	if(publisherPtr)
+	{
+		publisherPtr->SetSettingsInfo(settings::summary(s), displayPresent);
+		publisherPtr->SetCameraIntervalMs(effectiveCameraIntervalMs(s));
+	}
+}
+
+//! MANDEYE_CONFIG.txt rules the photo interval, so rateMs in each cam*_config.json is set to match it.
+void writeCameraConfigs(int intervalMs)
+{
+	namespace fs = std::filesystem;
+	const std::string suffix = "_config.json";
+	std::error_code ec;
+	for(fs::directory_iterator it(repositoryFile(""), ec), end; !ec && it != end; it.increment(ec))
+	{
+		const std::string name = it->path().filename().string();
+		if(name.rfind("cam", 0) != 0 || name.size() <= suffix.size() || name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0)
+			continue;
+		try
+		{
+			json config = json::parse(std::ifstream(it->path()));
+			if(!config.is_object())
+				continue;
+			if(config.contains("rateMs") && config["rateMs"].is_number_integer() && config["rateMs"].get<int>() == intervalMs)
+				continue;
+			config["rateMs"] = intervalMs;
+			std::ofstream out(it->path());
+			out << config.dump(4);
+			std::cout << "Set rateMs " << intervalMs << " in " << it->path() << std::endl;
+		}
+		catch(const std::exception& e)
+		{
+			std::cerr << it->path() << ": " << e.what() << std::endl;
+		}
+	}
+}
+
+void applySettings(const Settings& s)
+{
+	{
+		std::lock_guard<std::mutex> lock(settingsMutex);
+		currentSettings = s;
+	}
+	publishSettings();
+}
+
+//! Reads MANDEYE_CONFIG.txt, or writes it with the defaults; called each time the drive becomes ready.
+void loadSettings()
+{
+	const auto result = settings::load(repositoryFile(settings::kFileName));
+	if(result.created)
+		eventLog.add("SETTINGS", std::string(settings::kFileName) + " created with the default values");
+	for(const auto& problem : result.problems)
+		eventLog.add("SETTINGS", problem + " is not an allowed value, the default is used");
+	settingsProblem = !result.problems.empty();
+	applySettings(result.settings);
+	std::cout << "Settings: " << settings::summary(result.settings) << std::endl;
+	writeCameraConfigs(result.settings.cameraIntervalMs);
+}
+
+//! Uses the settings and writes them to the drive; without the drive they last until it is back.
+bool saveSettings(const Settings& s, const std::string& why)
+{
+	std::string error = "no recording drive";
+	const bool saved = driveReady() && settings::save(repositoryFile(settings::kFileName), s, error);
+	applySettings(s);
+	if(saved)
+	{
+		settingsProblem = false;
+		writeCameraConfigs(s.cameraIntervalMs);
+		eventLog.add("SETTINGS", why + ": " + settings::summary(s));
+	}
+	else
+	{
+		eventLog.add("SETTINGS", why + ", NOT SAVED (" + error + "): " + settings::summary(s));
+	}
+	return saved;
+}
+
+//! More lidars found than LIDAR COUNT says: the file is corrected, there is nothing wrong.
+void correctLidarCount(int detected)
+{
+	Settings s = getSettings();
+	const auto& allowed = settings::kLidarCounts;
+	if(detected <= s.lidarCount || std::find(allowed.begin(), allowed.end(), detected) == allowed.end())
+		return;
+	const int old = s.lidarCount;
+	s.lidarCount = detected;
+	saveSettings(s, "found " + std::to_string(detected) + " lidars, LIDAR COUNT " + std::to_string(old) + " -> " + std::to_string(detected));
+}
+
+//! The settings menu and the lidar count question, drawn by the OLED from the lines published here.
+struct Ui
+{
+	bool menuOpen{false};
+	int cursor{0};
+	Settings edited;
+	std::chrono::steady_clock::time_point lastPress;
+	bool promptOpen{false};
+	int promptDetected{0};
+	int promptExpected{0};
+};
+std::mutex uiMutex;
+Ui ui;
+constexpr int kMenuItems = 6;
+constexpr size_t kPanelWidth = 21; // characters per OLED line
+
+//! "> FILE LENGTH:    10s": two columns for the cursor, the name, the value at the end of the line
+std::string menuLine(bool selected, const std::string& name, const std::string& value)
+{
+	std::string line = std::string(selected ? "> " : "  ") + name;
+	line += line.size() + value.size() < kPanelWidth ? std::string(kPanelWidth - line.size() - value.size(), ' ') : std::string(" ");
+	return line + value;
+}
+
+//! Called with uiMutex held.
+std::vector<std::string> screenLines(const Ui& u)
+{
+	if(u.promptOpen)
+	{
+		const std::string with = u.promptDetected == 0 ? "TO WORK WITH NO LIDAR" : "TO RECORD WITH " + std::to_string(u.promptDetected);
+		return {"LIDAR COUNT ERROR",
+				"CONFIG: " + std::to_string(u.promptExpected) + " FOUND: " + std::to_string(u.promptDetected),
+				"PRESS ANY BUTTON",
+				with,
+				"(UNTIL POWER OFF)"};
+	}
+	if(!u.menuOpen)
+		return {};
+	const Settings& s = u.edited;
+	const std::pair<std::string, std::string> items[kMenuItems] = {
+		{"FILE LENGTH:", std::to_string(s.fileLengthS) + "s"},
+		{"STOP SCAN TIME:", std::to_string(s.stopScanS) + "s"},
+		{"DECIMATION:", std::to_string(s.decimation)},
+		{"CAM. INTERVAL:", settings::secondsText(s.cameraIntervalMs)},
+		{"LIDAR COUNT:", std::to_string(s.lidarCount)},
+		{"SAVE & EXIT", ""},
+	};
+	// Five lines fit on the panel; the list scrolls with the cursor.
+	const int top = std::max(0, u.cursor - 4);
+	std::vector<std::string> lines;
+	for(int i = top; i < top + 5 && i < kMenuItems; ++i)
+		lines.push_back(menuLine(i == u.cursor, items[i].first, items[i].second));
+	return lines;
+}
+
+void publishScreen()
+{
+	std::vector<std::string> lines;
+	{
+		std::lock_guard<std::mutex> lock(uiMutex);
+		lines = screenLines(ui);
+	}
+	if(publisherPtr)
+		publisherPtr->SetScreen(lines);
+}
+
+void changeMenuValue(Ui& u)
+{
+	Settings& s = u.edited;
+	switch(u.cursor)
+	{
+	case 0:
+		s.fileLengthS = settings::nextValue(settings::kFileLengthsS, s.fileLengthS);
+		break;
+	case 1:
+		s.stopScanS = settings::nextValue(settings::kStopScansS, s.stopScanS);
+		break;
+	case 2:
+		s.decimation = settings::nextValue(settings::kDecimations, s.decimation);
+		break;
+	case 3:
+		s.cameraIntervalMs = settings::nextValue(settings::kCameraIntervalsMs, s.cameraIntervalMs);
+		break;
+	case 4:
+		s.lidarCount = settings::nextValue(settings::kLidarCounts, s.lidarCount);
+		break;
+	default:
+		break;
+	}
+}
+
+//! Fewer lidars than LIDAR COUNT: with a display the operator is asked, without one it is a warning.
+void openLidarCountPrompt(int detected, int expected)
+{
+	{
+		std::lock_guard<std::mutex> lock(uiMutex);
+		ui.promptOpen = true;
+		ui.promptDetected = detected;
+		ui.promptExpected = expected;
+	}
+	publishScreen();
+}
 
 double readCpuTemperature()
 {
@@ -222,6 +490,16 @@ std::string produceReport(bool reportUSB = true, const LazStats* saving = nullpt
 		std::lock_guard<std::mutex> lock(problemsMutex);
 		j["errorReason"] = errorReason;
 		j["warnings"] = activeWarnings;
+	}
+	{
+		const Settings s = getSettings();
+		j["settings"] = {{"file_length_s", s.fileLengthS},
+						 {"stop_scan_s", s.stopScanS},
+						 {"decimation", s.decimation},
+						 {"camera_interval_ms", s.cameraIntervalMs},
+						 {"lidar_count", s.lidarCount},
+						 {"auto_level", autoLevel.load()},
+						 {"display", displayPresent.load()}};
 	}
 
 	std::ostringstream s;
@@ -327,6 +605,165 @@ bool TriggerContinousScanning()
 	return false;
 }
 
+//! While the scanner waits (IDLE), or shows the menu or a question, a button acts when it is released,
+//! so pressing the second button while holding the first means "both" without starting a scan first.
+//! While recording a press acts at once, as before.
+namespace buttons
+{
+std::mutex mutex;
+bool held[2]{};
+bool consumed[2]{}; //!< the press already acted at once
+bool both{false};
+int index(hardware::BUTTON button)
+{
+	return button == hardware::BUTTON::BUTTON_STOP_SCAN ? 0 : 1;
+}
+} // namespace buttons
+
+bool isWaiting(States state)
+{
+	return state == States::IDLE || state == States::STOPPED;
+}
+
+bool actsOnRelease()
+{
+	{
+		std::lock_guard<std::mutex> lock(uiMutex);
+		if(ui.menuOpen || ui.promptOpen)
+			return true;
+	}
+	return isWaiting(app_state);
+}
+
+void scanButton(hardware::BUTTON button)
+{
+	if(button == hardware::BUTTON::BUTTON_STOP_SCAN)
+		TriggerStopScan();
+	else
+		TriggerContinousScanning();
+}
+
+//! In the menu the stop scan button moves to the next line and the continuous scanning button changes its value.
+void releasedButton(hardware::BUTTON button, bool both)
+{
+	std::string accepted;
+	bool save = false;
+	bool scan = false;
+	Settings toSave;
+	{
+		std::lock_guard<std::mutex> lock(uiMutex);
+		ui.lastPress = std::chrono::steady_clock::now();
+		if(ui.promptOpen)
+		{
+			ui.promptOpen = false;
+			acceptedLidarCount = ui.promptDetected;
+			accepted =
+				"operator accepted " + std::to_string(ui.promptDetected) + " of " + std::to_string(ui.promptExpected) + " lidars until power off";
+		}
+		else if(ui.menuOpen)
+		{
+			if(both)
+				ui.menuOpen = false; // leave without saving
+			else if(button == hardware::BUTTON::BUTTON_STOP_SCAN)
+				ui.cursor = (ui.cursor + 1) % kMenuItems;
+			else if(ui.cursor == kMenuItems - 1)
+			{
+				ui.menuOpen = false;
+				toSave = ui.edited;
+				save = true;
+			}
+			else
+				changeMenuValue(ui);
+		}
+		else if(both)
+		{
+			// Without a display nobody would see the menu, so both buttons do nothing.
+			if(displayPresent && isWaiting(app_state))
+			{
+				ui.menuOpen = true;
+				ui.cursor = 0;
+				ui.edited = getSettings();
+			}
+		}
+		else
+		{
+			scan = true;
+		}
+	}
+	if(!accepted.empty())
+		eventLog.add("LIDARS", accepted);
+	if(save && toSave != getSettings())
+		saveSettings(toSave, "changed in the menu");
+	publishScreen();
+	if(scan)
+		scanButton(button);
+}
+
+void onButtonPress(hardware::BUTTON button)
+{
+	const int i = buttons::index(button);
+	const int other = 1 - i;
+	{
+		std::lock_guard<std::mutex> lock(buttons::mutex);
+		buttons::held[i] = true;
+		if(buttons::held[other] && !buttons::consumed[other])
+		{
+			buttons::both = true;
+			return;
+		}
+		if(actsOnRelease())
+			return;
+		buttons::consumed[i] = true;
+	}
+	scanButton(button);
+}
+
+void onButtonRelease(hardware::BUTTON button)
+{
+	const int i = buttons::index(button);
+	const int other = 1 - i;
+	bool both = false;
+	{
+		std::lock_guard<std::mutex> lock(buttons::mutex);
+		buttons::held[i] = false;
+		if(buttons::consumed[i])
+		{
+			buttons::consumed[i] = false;
+			return;
+		}
+		if(buttons::both)
+		{
+			if(buttons::held[other])
+				return; // the action comes when the second button is released too
+			buttons::both = false;
+			both = true;
+		}
+	}
+	releasedButton(button, both);
+}
+
+//! Closes the menu after kMenuTimeout without a press, or when a recording started another way (web panel).
+void uiTick()
+{
+	bool changed = false;
+	{
+		std::lock_guard<std::mutex> lock(uiMutex);
+		const States state = app_state;
+		if(ui.menuOpen && (!isWaiting(state) || std::chrono::steady_clock::now() - ui.lastPress > kMenuTimeout))
+		{
+			ui.menuOpen = false;
+			changed = true;
+		}
+		if(ui.promptOpen && !isWaiting(state) && state != States::WAIT_FOR_RESOURCES)
+		{
+			ui.promptOpen = false;
+			changed = true;
+		}
+	}
+	if(changed)
+		publishScreen();
+}
+
 void stopLogging()
 {
 	lidarClientPtr->stopLog();
@@ -352,6 +789,9 @@ ScanChunk retrieveChunk(bool finishing)
 
 bool saveChunk(const ScanChunk& data, const std::string& directory, int chunk)
 {
+	// Working without a lidar (development): the cameras still save photos, there is no LAZ to write.
+	if(data.lidars.empty() && (!data.points || data.points->empty()) && lidarClientPtr && lidarClientPtr->detectedLidarCount() == 0)
+		return true;
 	try
 	{
 		auto stats = saveScanData(data, directory, chunk, [](const LazStats& stats) { return produceReport(false, &stats); });
@@ -382,6 +822,8 @@ void stateWatcher()
 	std::chrono::steady_clock::time_point stopScanDeadline = std::chrono::steady_clock::now();
 	std::chrono::steady_clock::time_point stopScanInitialDeadline = std::chrono::steady_clock::now();
 	States oldState = States::IDLE;
+	Settings recordingSettings; // settings of the recording or stop scan in progress
+	int catchUpChunks = 0; // chunks in a row saved well within their length
 	std::string continousScanDirectory;
 	std::string stopScanDirectory;
 	int chunkNumber{0};
@@ -442,6 +884,8 @@ void stateWatcher()
 			std::lock_guard<std::mutex> lock(problemsMutex);
 			recordingDirectory = continousScanDirectory;
 		}
+		loadSettings();
+		eventLog.flush();
 		return true;
 	};
 	// Returns true while waiting for a drive that was missing or full.
@@ -533,24 +977,62 @@ void stateWatcher()
 			}
 			std::this_thread::sleep_for(100ms);
 
-			// check for data flow
+			// Wait up to 60 s for data, and for as many lidars as LIDAR COUNT says. A lidar takes a while
+			// to start, so lidars still missing are not reported earlier. Clients that cannot count
+			// lidars only wait for data.
+			const int expectedLidars = getSettings().lidarCount;
+			std::optional<int> detectedLidars;
 			bool isLidarDatFlow = false;
-			for(int i = 0; i < 60; i++)
+			std::optional<std::chrono::steady_clock::time_point> enoughSince;
+			for(int i = 0; i < 600; i++)
 			{
-				std::this_thread::sleep_for(1000ms);
-				if(lidarClientPtr && lidarClientPtr->isDataFlowing())
+				std::this_thread::sleep_for(100ms);
+				const bool flowing = lidarClientPtr && lidarClientPtr->isDataFlowing();
+				detectedLidars = lidarClientPtr ? lidarClientPtr->detectedLidarCount() : std::nullopt;
+				if(!detectedLidars)
 				{
-					isLidarDatFlow = true;
-					break;
+					if(flowing)
+					{
+						isLidarDatFlow = true;
+						break;
+					}
+					continue;
+				}
+				if(flowing && *detectedLidars >= expectedLidars)
+				{
+					// A few seconds more, in case one more lidar than expected answers.
+					const auto now = std::chrono::steady_clock::now();
+					if(!enoughSince)
+						enoughSince = now;
+					if(now - *enoughSince >= 3s)
+						break;
 				}
 			}
-			if(!isLidarDatFlow)
+			if(lidarClientPtr)
+				detectedLidars = lidarClientPtr->detectedLidarCount();
+			isLidarDatFlow = isLidarDatFlow || (lidarClientPtr && lidarClientPtr->isDataFlowing());
+			const bool noLidar = detectedLidars && *detectedLidars == 0;
+			// No lidar at all is not an error: the scanner can be used without one, e.g. for development.
+			if(!isLidarDatFlow && !noLidar)
 			{
 				std::cout << "Lidar data is not flowing, even after wait, going into failed mode" << std::endl;
 				flagLidarError("NO LIDAR DATA");
 			}
+			if(detectedLidars)
+			{
+				std::cout << "Lidars found: " << *detectedLidars << ", LIDAR COUNT: " << expectedLidars << std::endl;
+				if(*detectedLidars > expectedLidars)
+					correctLidarCount(*detectedLidars);
+				else if(*detectedLidars < expectedLidars)
+				{
+					eventLog.add("LIDARS", "found " + std::to_string(*detectedLidars) + " of " + std::to_string(expectedLidars));
+					if(displayPresent)
+						openLidarCountPrompt(*detectedLidars, expectedLidars);
+				}
+			}
+			lidarCountChecked = true;
 			// check if lidar
-			if(device.operation.waitForLidarSync)
+			if(device.operation.waitForLidarSync && !noLidar)
 			{
 				bool isLidarSynced = false;
 				for(int i = 0; i < 60; i++)
@@ -573,7 +1055,12 @@ void stateWatcher()
 			if(mandeye::gpioClientPtr && mandeye::fileSystemClientPtr)
 			{
 				// Consume autostart once, on the initial transition out of WAIT_FOR_RESOURCES.
-				app_state = device.operation.autostartRecording && !isLidarError ? States::STARTING_SCAN : States::IDLE;
+				bool asking = false;
+				{
+					std::lock_guard<std::mutex> lock(uiMutex);
+					asking = ui.promptOpen;
+				}
+				app_state = device.operation.autostartRecording && !isLidarError && !asking ? States::STARTING_SCAN : States::IDLE;
 				// play hello beep
 				if(!disableBuzzer)
 				{
@@ -629,6 +1116,20 @@ void stateWatcher()
 
 			if(lidarClientPtr)
 			{
+				recordingSettings = getSettings();
+				autoLevel = 0;
+				catchUpChunks = 0;
+				publishSettings();
+				eventLog.setPosition(continousScanDirectory, chunkNumber);
+				eventLog.add("START", "continuous scanning, " + settings::summary(recordingSettings));
+				// The settings of this recording, beside its files, for processing later.
+				std::ostringstream copyName;
+				copyName << "MANDEYE_CONFIG_from_lidar" << std::setfill('0') << std::setw(4) << chunkNumber << ".txt";
+				std::error_code ec;
+				std::filesystem::copy_file(repositoryFile(settings::kFileName),
+										   std::filesystem::path(continousScanDirectory) / copyName.str(),
+										   std::filesystem::copy_options::overwrite_existing,
+										   ec);
 				lidarClientPtr->startLog();
 				if(gnssClientPtr)
 				{
@@ -667,7 +1168,8 @@ void stateWatcher()
 				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_CONTINOUS_SCANNING, true);
 				std::this_thread::sleep_for(100ms);
 			}
-			if(now - chunkStart > std::chrono::seconds(5) && app_state == States::SCANNING)
+			const auto fileLength = std::chrono::seconds(recordingSettings.fileLengthS);
+			if(now - chunkStart > fileLength && app_state == States::SCANNING)
 			{
 
 				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_COPY_DATA, true);
@@ -675,11 +1177,47 @@ void stateWatcher()
 				chunkStart = std::chrono::steady_clock::now();
 
 				const auto saveStart = std::chrono::steady_clock::now();
-				const bool saved = saveChunk(retrieveChunk(false), continousScanDirectory, chunkNumber);
-				saveSlow = std::chrono::steady_clock::now() - saveStart > kSlowSave;
+				auto chunk = retrieveChunk(false);
+				chunk.decimation = effectiveDecimation(recordingSettings);
+				const bool saved = saveChunk(chunk, continousScanDirectory, chunkNumber);
+				const double saveShare = std::chrono::duration<double>(std::chrono::steady_clock::now() - saveStart) / fileLength;
 				if(saved)
 				{
 					++chunkNumber;
+					eventLog.setPosition(continousScanDirectory, chunkNumber);
+					// Saving slower than the lidars record, or running out of RAM, makes the waiting data grow
+					// until the Raspberry fails. Raise the decimation and the camera interval a step, and step
+					// back towards the settings once it keeps up again: the problem may be brief.
+					const auto memory = readMemInfo();
+					const bool lowMemory = memory.total_mb > 0 && memory.available_mb < kMinAvailableMemoryMb;
+					const int level = autoLevel;
+					if(saveShare > kBehindRatio || lowMemory)
+					{
+						catchUpChunks = 0;
+						if(level < kMaxAutoLevel)
+							autoLevel = level + 1;
+					}
+					else if(saveShare < kCatchUpRatio && level > 0 && ++catchUpChunks >= kCatchUpChunks)
+					{
+						catchUpChunks = 0;
+						autoLevel = level - 1;
+					}
+					else if(saveShare >= kCatchUpRatio)
+					{
+						catchUpChunks = 0;
+					}
+					const int newLevel = autoLevel;
+					if(newLevel != level)
+					{
+						const auto& s = recordingSettings;
+						const std::string why = newLevel < level ? "keeping up again" : lowMemory ? "low memory" : "saving falls behind";
+						eventLog.add("AUTO",
+									 why + ", DEC " + std::to_string(effectiveDecimation(s, level)) + "->" +
+										 std::to_string(effectiveDecimation(s, newLevel)) + ", CAM " +
+										 settings::secondsText(effectiveCameraIntervalMs(s, level)) + "->" +
+										 settings::secondsText(effectiveCameraIntervalMs(s, newLevel)));
+						publishSettings();
+					}
 					// Stop in an orderly way while the last chunk still fits, instead of failing mid-write.
 					if(isDriveFull())
 					{
@@ -750,6 +1288,7 @@ void stateWatcher()
 			mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_COPY_DATA, true);
 			auto data = retrieveChunk(true);
 			data.stationary = stationary;
+			data.decimation = effectiveDecimation(recordingSettings);
 			if(!stationary)
 			{
 				for(int i = 0; i < 20; i++)
@@ -762,8 +1301,14 @@ void stateWatcher()
 				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_CONTINOUS_SCANNING, true);
 			}
 			const auto& directory = stationary ? stopScanDirectory : continousScanDirectory;
-			if(saveChunk(data, directory, chunkNumber))
+			const bool saved = saveChunk(data, directory, chunkNumber);
+			// The automatic reduction lasts only while recording; the cameras go back to the setting.
+			autoLevel = 0;
+			publishSettings();
+			if(saved)
 			{
+				eventLog.add("STOP", stationary ? "stop scan" : "continuous scanning");
+				eventLog.clearPosition();
 				++chunkNumber;
 				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_COPY_DATA, false);
 				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_STOP_SCAN, false);
@@ -798,7 +1343,10 @@ void stateWatcher()
 			stopScanInitialDeadline = std::chrono::steady_clock::now();
 			stopScanInitialDeadline += std::chrono::milliseconds(5000);
 
-			stopScanDeadline = stopScanInitialDeadline + std::chrono::milliseconds(30000);
+			recordingSettings = getSettings();
+			stopScanDeadline = stopScanInitialDeadline + std::chrono::seconds(recordingSettings.stopScanS);
+			eventLog.setPosition(stopScanDirectory, chunkNumber);
+			eventLog.add("START", "stop scan " + std::to_string(recordingSettings.stopScanS) + "s");
 
 			app_state = States::STOP_SCAN_IN_INITIAL_PROGRESS;
 		}
@@ -872,6 +1420,8 @@ void healthWatcher()
 	while(isRunning)
 	{
 		std::this_thread::sleep_for(500ms);
+		uiTick();
+		eventLog.flush(); // lines that waited for the drive
 		const auto now = Clock::now();
 		const States state = app_state;
 		const bool recordingNow = state == States::SCANNING || state == States::STOPPING_STAGE_1 || state == States::STOPPING_STAGE_2;
@@ -971,8 +1521,27 @@ void healthWatcher()
 			piHot = false;
 		if(piHot)
 			warnings.push_back("PI HOT");
-		if(recording && saveSlow)
-			warnings.push_back("SAVE SLOW");
+		// The decimation and the camera interval were raised because saving fell behind
+		if(recording && autoLevel > 0)
+			warnings.push_back("BUFFER FULL DEC:" + std::to_string(effectiveDecimation(getSettings())));
+		if(settingsProblem)
+			warnings.push_back("SETTINGS ERROR");
+		// Shown, but without the buzzer: problems the operator has already accepted on the display.
+		std::vector<std::string> silent;
+		if(lidarCountChecked && lidarClientPtr)
+		{
+			if(const auto detected = lidarClientPtr->detectedLidarCount())
+			{
+				const int expected = getSettings().lidarCount;
+				if(*detected > expected)
+					correctLidarCount(*detected); // a lidar that started late
+				else if(*detected < expected)
+				{
+					const std::string text = "LIDARS " + std::to_string(*detected) + " OF " + std::to_string(expected);
+					(acceptedLidarCount == *detected ? silent : warnings).push_back(text);
+				}
+			}
+		}
 		if(mbPerSecond > 0 && fileSystemClientPtr && state != States::USB_IO_ERROR)
 		{
 			const float freeMb = fileSystemClientPtr->CheckAvailableSpace();
@@ -982,17 +1551,23 @@ void healthWatcher()
 		for(const auto& warning : cameraWarnings)
 			warnings.push_back(warning);
 
-		if(warnings != published)
+		std::vector<std::string> shown = warnings;
+		shown.insert(shown.end(), silent.begin(), silent.end());
+		if(shown != published)
 		{
-			published = warnings;
+			for(const auto& warning : shown)
+				if(std::find(published.begin(), published.end(), warning) == published.end())
+					eventLog.add("WARNING", warning);
+			for(const auto& warning : published)
+				if(std::find(shown.begin(), shown.end(), warning) == shown.end())
+					eventLog.add("CLEARED", warning);
+			published = shown;
 			{
 				std::lock_guard<std::mutex> lock(problemsMutex);
-				activeWarnings = warnings;
+				activeWarnings = shown;
 			}
 			if(publisherPtr)
-				publisherPtr->SetWarnings(warnings);
-			for(const auto& warning : warnings)
-				std::cerr << "Warning: " << warning << std::endl;
+				publisherPtr->SetWarnings(shown);
 		}
 
 		// Errors have their own continuous signal; WAIT_FOR_RESOURCES is still checking the lidars.
@@ -1128,6 +1703,14 @@ try
 	}
 	mandeye::publisherPtr = std::make_shared<mandeye::Publisher>(mandeye::lidarClientPtr);
 	mandeye::publisherPtr->SetMinFreeMb(mandeye::kMinFreeMb);
+	// Without a display the settings menu would be invisible, so it is offered only with one.
+	if(const int address = mandeye::extras::findOledAddress(1))
+	{
+		mandeye::displayPresent = true;
+		std::cout << "Display found on I2C at 0x" << std::hex << address << std::dec << std::endl;
+	}
+	mandeye::eventLog.setTarget(mandeye::repositoryFile(mandeye::EventLog::kFileName), mandeye::driveReady);
+	mandeye::publishSettings();
 
 	for(int i = 0; i < 3; i++)
 	{
@@ -1139,9 +1722,11 @@ try
 			std::this_thread::sleep_for(100ms);
 		}
 	}
-	mandeye::gpioClientPtr->addButtonCallback(hardware::BUTTON::BUTTON_STOP_SCAN, "BUTTON_STOP_SCAN", mandeye::TriggerStopScan);
-	mandeye::gpioClientPtr->addButtonCallback(
-		hardware::BUTTON::BUTTON_CONTINOUS_SCANNING, "BUTTON_CONTINOUS_SCANNING", mandeye::TriggerContinousScanning);
+	for(const auto button : {hardware::BUTTON::BUTTON_STOP_SCAN, hardware::BUTTON::BUTTON_CONTINOUS_SCANNING})
+	{
+		mandeye::gpioClientPtr->addButtonCallback(button, "SCAN_PRESS", [button]() { mandeye::onButtonPress(button); });
+		mandeye::gpioClientPtr->addButtonReleaseCallback(button, "SCAN_RELEASE", [button]() { mandeye::onButtonRelease(button); });
+	}
 
 	Address addr(Ipv4::any(), SERVER_PORT);
 	Http::Endpoint server(addr);

@@ -49,6 +49,8 @@ public:
 	//! Largest difference between the clocks of the lidars that sent data in the last second
 	std::optional<double> getClockSpread() const override;
 
+	std::optional<int> detectedLidarCount() const override;
+
 	// mandeye_utils::TimeStampProvider overrides ...
 	double getTimestamp() override;
 	double getSessionDuration() override;

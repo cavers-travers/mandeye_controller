@@ -141,6 +141,69 @@ Change the local `operation` settings independently of the wiring. To change PPS
 | `beep_on_laz` | Sound the buzzer after a successful LAZ write. |
 | `restart_on_usb_error` | Exit on the third observation of `USB_IO_ERROR`, allowing the controller's systemd restart policy to take effect. |
 
+### Recording settings: MANDEYE_CONFIG.txt
+
+The recording settings live in one plain text file on the USB drive, `MANDEYE_CONFIG.txt`, next to the recording directories. It is plain text on purpose: anyone can change it in Notepad or even on a phone. When the file is missing, the controller writes it with the default values, with a comment under each setting listing the allowed values. The drive is the only place the settings are kept, so a scanner takes its settings from whichever drive is inserted.
+
+| Setting | Allowed values | Default | Effect |
+|---|---|---|---|
+| `FILE LENGTH [s]` | 1, 2, 5, 10, 20, 50 | 10 | Time covered by one continuous scanning file (`lidarNNNN.laz`, `imuNNNN.csv`, …). One file holds the points of all lidars, told apart by `laser_id` and `lidarNNNN.sn`. |
+| `STOP SCAN TIME [s]` | 10, 20, 30, 50 | 30 | Duration of a stop scan. |
+| `DECIMATION` | 1, 2, 4, 6, 8, 10 | 1 | Every n-th point of continuous scanning is saved; 1 keeps every point. Stop scans always keep every point. There is no other thinning. |
+| `CAMERA INTERVAL [s]` | 0.2, 0.3, 0.5, 1, 1.5, 2, 5, 10 | 0.5 | Time between photos. It overrides `rateMs` in `camN_config.json`, which the controller sets to match. |
+| `LIDAR COUNT` | 1, 2 | 1 | Lidars the scanner should find. When more are found, the value is corrected in the file. |
+
+A line is `NAME [unit]: value`; lines starting with `#` are comments. A decimal comma (`0,5`) is accepted. A missing or not allowed value falls back to its default, with the `SETTINGS ERROR` warning and a line in `LOG.txt`. Settings are read when the drive is mounted and take effect at the next recording. At the start of each continuous recording the file is copied into the recording directory as `MANDEYE_CONFIG_from_lidarNNNN.txt`, NNNN being the first file of that recording.
+
+#### Settings menu on the OLED
+
+When an OLED display answers on I2C (address 0x3C or 0x3D) and the scanner is `IDLE`, line 4 of the display alternates between the settings summary (e.g. `10s DEC1 CAM0.5 L2`) and `BOTH BTNS: SETTINGS`. Without a display both buttons do nothing, so nobody can enter a menu they cannot see.
+
+- Hold one button and press the other, then release both: the menu opens.
+- **Stop scan** button: next line. **Continuous scanning** button: next value of that line.
+- `SAVE & EXIT` with the continuous scanning button: the settings are written to `MANDEYE_CONFIG.txt` and used from the next recording.
+- Both buttons again, or 60 s without a press: the menu closes without saving.
+
+While the scanner is `IDLE` a button acts when it is released, so that both buttons can be recognized. While recording a button acts as soon as it is pressed, as before.
+
+#### Fewer lidars than LIDAR COUNT
+
+After power-on the controller waits up to 60 s for the lidars, as they take a while to start.
+
+- **More lidars than `LIDAR COUNT`:** recording uses all of them and the file is corrected. Nothing is reported as wrong.
+- **Fewer lidars, with a display:** the display shows `LIDAR COUNT ERROR`, the configured and found counts and `PRESS ANY BUTTON`. A press accepts recording with the lidars found until power off; the file is not changed, because the usual cause is a loose cable that should not go unnoticed the next day. After the press `LIDARS n OF m` stays on the display without the buzzer.
+- **Fewer lidars, without a display:** the warning `LIDARS n OF m` (buzzer 1 s every 20 s). Recording works with the lidars found. The warning cannot be silenced with a button: connect the missing lidar or change `LIDAR COUNT` in the file.
+- **No lidar at all** is handled the same way, so the scanner can be used for development without one. Recording then saves photos only, no LAZ files.
+
+#### Automatic reduction when saving falls behind
+
+Each file is saved while the next one is being recorded. If saving a file takes longer than 90 % of `FILE LENGTH`, or less than 400 MB of RAM is free, the waiting data would grow until the computer fails. The controller then raises `DECIMATION` and `CAMERA INTERVAL` one allowed step for the following files, and shows the warning `BUFFER FULL DEC:n`. After three files in a row saved within 45 % of `FILE LENGTH` it goes back one step, towards the values in the file; the problem may be brief. Each change is written to `LOG.txt` with the file number. The reduction ends with the recording.
+
+### How the scanner tells you about a problem
+
+| | Display | Buzzer and LEDs | LOG.txt |
+|---|---|---|---|
+| Error: the scanner cannot record | Line 1 `LIDAR INIT ERROR` or `USB DRIVE ERROR`, line 2 the reason | Buzzer and LEDs 1 s on, 1 s off, continuously | `ERROR` line, `CLEARED` when it is over |
+| Warning: recording goes on | Line 5 `!` and the warning, in turn with the cameras | Buzzer 1 s every 20 s | `WARNING` line, `CLEARED` when it is over |
+| Accepted on the display | Line 5 `!` and the warning | Silent | `LIDARS` line |
+
+A warning cannot be silenced with a button: remove its cause. The display shows the reason of every error and warning. **Without a display**, a long beep every 20 seconds means a warning: check the lidars (all connected and powered, windows clean, not hot), the space left on the USB drive, the cameras and the temperature of the Raspberry Pi. `LOG.txt` on the drive tells which problem it was.
+
+#### LOG.txt
+
+The controller appends a line to `LOG.txt` on the USB drive for each recording start and stop (with its settings), each error and warning and its end, each automatic reduction and each settings change:
+
+```text
+2026-12-06 14:32:05  continousScanning_0007  LAZ 0012  START  continuous scanning, 10s DEC1 CAM0.5 L2
+2026-12-06 14:35:41  continousScanning_0007  LAZ 0034  WARNING  LIDAR 1 DIRTY
+2026-12-06 14:36:10  continousScanning_0007  LAZ 0037  AUTO  saving falls behind, DEC 1->2, CAM 0.5s->1s
+2026-12-06 14:36:55  continousScanning_0007  LAZ 0041  AUTO  keeping up again, DEC 2->1, CAM 1s->0.5s
+2026-12-06 14:40:02  continousScanning_0007  LAZ 0058  CLEARED  LIDAR 1 DIRTY
+2026-12-06 14:41:00  continousScanning_0007  LAZ 0063  STOP  continuous scanning
+```
+
+`LAZ` is the number of the file being recorded when it happened. Rely on it rather than on the time: a Raspberry Pi without network or a clock battery does not know the real time. Lines raised while the drive is missing wait in memory and are written once it is back.
+
 ### Errors and warnings
 
 An error stops the scanner. Its LEDs and the buzzer go 1 s on, 1 s off, for as long as it lasts. `/json/status` and the OLED give the reason in `errorReason`.
@@ -148,7 +211,7 @@ An error stops the scanner. Its LEDs and the buzzer go 1 s on, 1 s off, for as l
 | State | `errorReason` | Cause |
 |---|---|---|
 | `LIDAR_ERROR` | `SDK/NETWORK FAIL` | The lidar driver could not start, e.g. the listen IP is not on this computer. |
-| `LIDAR_ERROR` | `NO LIDAR DATA` | No point data within 60 s of startup. |
+| `LIDAR_ERROR` | `NO LIDAR DATA` | Lidars were found but sent no point data within 60 s of startup. No lidar at all is not an error, see [Fewer lidars than LIDAR COUNT](#fewer-lidars-than-lidar-count). |
 | `LIDAR_ERROR` | `NO TIME SYNC` | `wait_for_lidar_sync` is set and the lidars did not report synchronization within 60 s. |
 | `USB_IO_ERROR` | `NO DRIVE` | No recording drive is mounted. Clears when one is. |
 | `USB_IO_ERROR` | `READ ONLY` | The drive is mounted but not writable. |
@@ -167,7 +230,9 @@ A warning does not stop recording. The buzzer sounds for 1 s every 20 s while on
 | `LIDARS NOT SYNCED` | For 5 s the clocks of two lidars differed by more than 50 ms. Synchronized lidars differ by about a millisecond; check the PPS or PTP source. |
 | `DRIVE LOW` | At the write rate of the current or last recording, less than 15 minutes of recording are left before `DRIVE FULL`. |
 | `CAM n STOPPED` | During a recording, `CAMERA_n` received no file for 15 s after it had started saving photos. |
-| `SAVE SLOW` | During a recording, saving the last 5 s chunk took longer than 4 s: the computer does not keep up. |
+| `BUFFER FULL DEC:n` | Saving fell behind the lidars, so decimation n and a longer camera interval are used for now. See [Automatic reduction](#automatic-reduction-when-saving-falls-behind). |
+| `LIDARS n OF m` | n lidars found, `LIDAR COUNT` is m. Silent once accepted on the display. |
+| `SETTINGS ERROR` | `MANDEYE_CONFIG.txt` has a value that is not allowed; its default is used. `LOG.txt` says which. |
 | `PI HOT` | The Raspberry Pi CPU is at 80 °C or more; clears below 75 °C. |
 
 All health codes a Livox lidar reports, including those that raise no warning, are listed under `lidar.multi.hms` in `/json/status`.

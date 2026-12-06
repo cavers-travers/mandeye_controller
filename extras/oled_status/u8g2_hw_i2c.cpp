@@ -1,13 +1,14 @@
 #include <U8g2lib.h>
 
-// Set I2C bus and address
+// I2C bus; the display is looked for at 0x3C and 0x3D
 #define I2C_BUS 1
-#define I2C_ADDRESS 0x3c * 2
+#define I2C_DEFAULT_ADDRESS 0x3c
 // Check https://github.com/olikraus/u8g2/wiki/u8g2setupcpp for all supported devices
 static U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, /* reset=*/
 												U8X8_PIN_NONE);
 
 #include "../utils/ExtrasUtils.h"
+#include "../utils/I2cProbe.h"
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -33,6 +34,9 @@ uint64_t pointsCount{0};
 std::string errorReason;
 std::vector<std::string> warnings;
 double minFreeMb{0};
+std::vector<std::string> screen; // menu or question lines from the controller, shown instead of the status
+std::string settingsSummary;
+bool settingsMenu{false};
 } // namespace state
 
 struct FileGroupStats
@@ -202,6 +206,12 @@ void clientThread()
 			state::warnings = j[keys::WARNINGS].get<std::vector<std::string>>();
 		if(j.contains(keys::MIN_FREE_MB))
 			state::minFreeMb = j[keys::MIN_FREE_MB].get<double>();
+		if(j.contains(keys::SCREEN))
+			state::screen = j[keys::SCREEN].get<std::vector<std::string>>();
+		if(j.contains(keys::SETTINGS))
+			state::settingsSummary = j[keys::SETTINGS].get<std::string>();
+		if(j.contains(keys::SETTINGS_MENU))
+			state::settingsMenu = j[keys::SETTINGS_MENU].get<bool>();
 	});
 }
 
@@ -210,7 +220,10 @@ int main(void)
 	std::thread zmqThread(clientThread);
 	// GPIO chip doesn't matter for hardware I2C
 	u8g2.initI2cHw(I2C_BUS);
-	u8g2.setI2CAddress(I2C_ADDRESS);
+	int address = mandeye::extras::findOledAddress(I2C_BUS);
+	if(address == 0)
+		address = I2C_DEFAULT_ADDRESS;
+	u8g2.setI2CAddress(address * 2);
 	u8g2.begin();
 	u8g2.setFont(u8g2_font_6x10_tr);
 
@@ -229,11 +242,22 @@ int main(void)
 	double freeAtStart = -1;
 	double bytesPerSecond = 0; // write rate of the current or last recording, 0 = unknown
 	uint64_t tick = 0;
+	// Waits a second, or less when the menu opens, closes or changes, so it follows the buttons at once.
+	auto waitForChange = [](const std::vector<std::string>& shown) {
+		for(int i = 0; i < 10; ++i)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(100));
+			std::lock_guard<std::mutex> lck(state::stateMutex);
+			if(state::screen != shown)
+				return;
+		}
+	};
 
 	for(;; ++tick)
 	{
-		std::string mode, continuousPath, stopScanPath, errorReason;
-		std::vector<std::string> warnings;
+		std::string mode, continuousPath, stopScanPath, errorReason, settingsSummary;
+		std::vector<std::string> warnings, screen;
+		bool settingsMenu;
 		int decimation;
 		uint64_t points;
 		double minFreeMb;
@@ -247,6 +271,24 @@ int main(void)
 			errorReason = state::errorReason;
 			warnings = state::warnings;
 			minFreeMb = state::minFreeMb;
+			screen = state::screen;
+			settingsSummary = state::settingsSummary;
+			settingsMenu = state::settingsMenu;
+		}
+
+		// The settings menu or a question from the controller takes the whole panel.
+		if(!screen.empty())
+		{
+			u8g2.clearBuffer();
+			int y = Y0;
+			for(size_t i = 0; i < screen.size() && i < 5; ++i)
+			{
+				u8g2.drawStr(1, y, screen[i].substr(0, 21).c_str());
+				y += LINE_H;
+			}
+			u8g2.sendBuffer();
+			waitForChange(screen);
+			continue;
 		}
 
 		const auto now = Clock::now();
@@ -324,8 +366,14 @@ int main(void)
 		else
 			l3 << '-';
 		l3 << " SS:" << stopScans.lazCount;
-		// Line 4: decimation step and point count of the last saved LAZ (1 = every point kept)
-		if(decimation > 0)
+		// Line 4: while waiting the settings in short, in turn with how to open the menu;
+		// otherwise decimation step and point count of the last saved LAZ (1 = every point kept)
+		const bool waiting = mode == "IDLE" || mode == "STOPPED" || mode == "WAIT_FOR_RESOURCES";
+		if(waiting && settingsMenu && mode != "WAIT_FOR_RESOURCES" && (tick / 2) % 2 == 1)
+			l4 << "BOTH BTNS: SETTINGS";
+		else if(waiting && !settingsSummary.empty())
+			l4 << settingsSummary;
+		else if(decimation > 0)
 			l4 << "DEC:" << decimation << " PTS:" << std::fixed << std::setprecision(2) << points / 1e6 << 'M';
 		else
 			l4 << "DEC:- PTS:-";
@@ -352,7 +400,7 @@ int main(void)
 		u8g2.sendBuffer();
 
 		// Once a second is enough for a person; scanning the drive faster competes with the lidar writes.
-		std::this_thread::sleep_for(std::chrono::seconds(1));
+		waitForChange(screen);
 	}
 	u8g2.doneI2c();
 	u8g2.doneUserData();

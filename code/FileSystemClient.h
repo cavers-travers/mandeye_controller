@@ -45,6 +45,12 @@ public:
 
 	nlohmann::json GetConfig();
 
+	//! Directory of the recording drive, e.g. /media/usb/
+	const std::string& GetRepository() const
+	{
+		return m_repository;
+	}
+
 private:
 	int32_t m_nextId{0};
 	std::string ConvertToText(float mb);
