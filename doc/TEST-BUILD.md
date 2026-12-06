@@ -1,0 +1,92 @@
+# Test build: install and check
+
+This branch (`testy/wersja-pl-1`) is a test build for one scanner, not a release. It adds to the ARM64 field package:
+
+- recording settings in `MANDEYE_CONFIG.txt` on the USB drive and a settings menu on the OLED,
+- `LOG.txt` on the USB drive,
+- errors and warnings with their reasons on the OLED and by buzzer,
+- no hidden decimation; stop scans keep every point,
+- a missing USB drive is signalled instead of a silent scanner,
+- photos of an MJPEG (USB) camera saved as the camera sends them,
+- the GPIO chip found by its label.
+
+See [Recording settings](../README.md#recording-settings-mandeye_configtxt), [How the scanner tells you about a problem](../README.md#how-the-scanner-tells-you-about-a-problem) and [Errors and warnings](../README.md#errors-and-warnings).
+
+Tested on: Raspberry Pi 5 (8 GB), Raspberry Pi OS Bookworm 64-bit, two Livox Mid-360 through a switch, fake PPS, SSD1306 OLED, Arducam USB camera. It should also run on a Raspberry Pi 4 and a Raspberry Pi 5 with 4 GB.
+
+## 1. Download
+
+Open the [releases of this fork](https://github.com/cavers-travers/mandeye_controller/releases), choose the pre-release **test-pl-1** and download the `.deb` file. On the Pi it can be downloaded directly; copy the link of the `.deb` from the release page:
+
+```bash
+wget <link of the .deb>
+sha256sum mandeye-multisensor-*.deb
+```
+
+Compare the checksum with the one on the release page. If it differs, do not install.
+
+## 2. Install
+
+Follow [Install on a new Raspberry Pi](../README.md#install-on-a-new-raspberry-pi): install the package, set up the lidar network (`192.168.1.5`), mount the USB drive at `/media/usb`, copy the wiring example (`rpi5.json` or `rpi4.json`) to `/etc/mandeye/device.json` and run `sudo mandeye-activate`.
+
+To update a scanner that already runs an earlier package, install the new one over it:
+
+```bash
+sudo apt install ./mandeye-multisensor-*.deb
+sudo systemctl restart mandeye_controller.service
+```
+
+Display and camera, if fitted:
+
+```bash
+sudo raspi-config nonint do_i2c 0          # enable I2C for the OLED, then reboot
+sudo systemctl enable --now mandeye_oled_status.service
+sudo systemctl enable --now mandeye_libcamera_cam0.service
+```
+
+Check the running version: `curl -fsS localhost:8003/json/status | grep -E '"hash"|"state"'`.
+
+## 3. Checks
+
+Mark each line when it behaves as described. For anything else, note what happened and copy `LOG.txt` and the output of `journalctl -u mandeye_controller.service -b > journal.txt` from the scanner.
+
+### Settings file
+
+- [ ] With a USB drive without `MANDEYE_CONFIG.txt`, the scanner creates it after start; `LOG.txt` has the line `SETTINGS  MANDEYE_CONFIG.txt created with the default values`.
+- [ ] With two lidars connected and `LIDAR COUNT: 1`, the file is changed to `2` after start (`LOG.txt`: `found 2 lidars, LIDAR COUNT 1 -> 2`).
+- [ ] Change `FILE LENGTH` to `5` on a computer or phone, put the drive back, restart the scanner: continuous scanning files cover about 5 s (`lidarNNNN.laz` appear every 5 s).
+- [ ] Write a value that is not allowed (e.g. `DECIMATION: 3`): the warning `SETTINGS ERROR` appears and `LOG.txt` names `DECIMATION`; the default (1) is used.
+- [ ] `CAMERA INTERVAL [s]: 1`: photos in `CAMERA_0` about one per second; `rateMs` in `cam0_config.json` becomes `1000`.
+- [ ] A recording directory holds `MANDEYE_CONFIG_from_lidarNNNN.txt`, NNNN being the first file of that recording.
+
+### OLED and menu
+
+- [ ] In IDLE, line 4 alternates between the settings summary (e.g. `10s DEC1 CAM0.5 L2`) and `BOTH BTNS: SETTINGS`.
+- [ ] A short press and release of one button still starts a continuous scan or a stop scan.
+- [ ] Holding one button and pressing the other, then releasing both, opens the menu and starts no scan.
+- [ ] Stop scan button moves `>` down; the list scrolls to `SAVE & EXIT`; continuous scanning button changes the value.
+- [ ] `SAVE & EXIT` writes the values into `MANDEYE_CONFIG.txt` (check on a computer) and `LOG.txt` has `changed in the menu`.
+- [ ] Both buttons in the menu, or 60 s without a press, close it without saving.
+- [ ] With an OLED at address 0x3D (if available) the display works too.
+- [ ] Without the OLED connected, both buttons do nothing.
+
+### Lidar count
+
+- [ ] `LIDAR COUNT: 2`, one lidar disconnected, with display: after up to a minute `LIDAR COUNT ERROR` / `CONFIG: 2 FOUND: 1`; any button accepts; then `!LIDARS 1 OF 2` without the buzzer; recording works with one lidar.
+- [ ] The same without the display: warning beep every 20 s, recording works, `LOG.txt` has `found 1 of 2`.
+- [ ] No lidar connected: the question (or warning) shows `FOUND: 0`; after accepting, a recording saves photos and no LAZ files.
+- [ ] After a restart with both lidars, no question and no warning.
+
+### Recording and decimation
+
+- [ ] `DECIMATION: 1`, `FILE LENGTH: 20`, two lidars: point count per file in the OLED line 4 about 8 M, decimation 1 (no hidden thinning).
+- [ ] `DECIMATION: 4`: about a quarter of the points, `DEC:4` on the OLED.
+- [ ] A stop scan with `DECIMATION: 4` still keeps every point (`DEC:1`).
+- [ ] `STOP SCAN TIME: 10` and `50`: the stop scan lasts that long.
+- [ ] `FILE LENGTH: 50` with two lidars: files saved without `BUFFER FULL`. If `BUFFER FULL DEC:n` appears, `LOG.txt` shows the `AUTO` lines and the step back.
+
+### Errors and warnings
+
+- [ ] Start without the USB drive: `USB DRIVE ERROR` / `NO DRIVE`, buzzer 1 s on and 1 s off; insert the drive: the scanner continues; `LOG.txt` has `ERROR NO DRIVE` and `CLEARED NO DRIVE`.
+- [ ] Unplug one lidar while recording: `!LIDAR n NO DATA`, buzzer 1 s every 20 s; `LOG.txt` has `WARNING` with the LAZ number, and `CLEARED` after plugging it back.
+- [ ] Camera photos are saved and open normally in an image viewer.
