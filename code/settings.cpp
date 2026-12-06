@@ -35,7 +35,6 @@ enum class Key
 // Spellings accepted in the file; the first of each key is the one written when a line is missing.
 const std::vector<std::pair<std::string, Key>> kKeyNames{
 	{"FILE LENGTH", Key::FileLength},
-	{"FILE LENGHT", Key::FileLength},
 	{"STOP SCAN TIME", Key::StopScan},
 	{"STOP SCAN", Key::StopScan},
 	{"DECIMATION", Key::Decimation},
