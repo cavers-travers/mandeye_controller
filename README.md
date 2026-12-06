@@ -14,7 +14,7 @@ This guide needs no Linux experience. Do the steps in order and copy each comman
 **You need:**
 
 - the scanner: Raspberry Pi 4 or 5 wired as in [Standard wiring](#standard-wiring), lidar(s) connected to the Pi's Ethernet socket (directly or through a switch), power for the Pi and the lidars,
-- a microSD card of at least 32 GB (everything on it will be erased),
+- a microSD card of at least 16 GB (everything on it will be erased),
 - a USB drive for the recordings, formatted as **exFAT** or **FAT32** (on Windows: right-click the drive → Properties → File system),
 - a monitor, keyboard and mouse for the Pi,
 - a Wi-Fi network with internet: the Ethernet socket belongs to the lidars,
@@ -31,7 +31,10 @@ This guide needs no Linux experience. Do the steps in order and copy each comman
 2. **Raspberry Pi Device:**
    - If your scanner has a **Raspberry Pi 5**, choose **Raspberry Pi 5**.
    - If your scanner has a **Raspberry Pi 4**, choose **Raspberry Pi 4**.
-3. **Operating System:** choose **Raspberry Pi OS (other)**, then **Raspberry Pi OS (Legacy, 64-bit)**. Its description must contain the word **Bookworm**. Do not choose the first item of the list: it is a newer system (Trixie) on which the package does not install.
+3. **Operating System:** choose **Raspberry Pi OS (other)**, then **Raspberry Pi OS (Legacy, 64-bit)**: the item whose description says it comes **with security updates and desktop environment**, without the extra applications. Its description must also contain the word **Bookworm**. Do not choose:
+   - the first item of the list: it is a newer system (Trixie) on which the package does not install,
+   - **Raspberry Pi OS (Legacy, 64-bit) Lite**: it has no desktop, so this guide does not fit,
+   - **Raspberry Pi OS (Legacy, 64-bit) Full**: it works, but installs many applications the scanner does not need.
 4. **Storage:** choose the SD card. Check its size so you do not erase another drive.
 5. When Imager offers to customise the system (OS customisation), fill in:
    - hostname: `mandeye`,
@@ -115,7 +118,7 @@ The setup prints `SETUP STOPPED:` and the reason in red. Nothing is broken: fix 
 
 | Reason contains | What to do |
 |---|---|
-| `The package needs Raspberry Pi OS Bookworm 64-bit` | The wrong system is on the card. Repeat step 1 and choose **Raspberry Pi OS (Legacy, 64-bit)**. |
+| `The package needs Raspberry Pi OS Bookworm 64-bit` | The wrong system is on the card. Repeat step 1 and choose **Raspberry Pi OS (Legacy, 64-bit)** with security updates and desktop environment. |
 | `The setup covers Raspberry Pi 4 and Raspberry Pi 5` | This board needs the [manual installation](#manual-installation-other-boards-and-custom-wiring). |
 | `uses ntfs` (or another file system) | Copy your files off the USB drive, format it as **exFAT** on a computer (Windows: right-click the drive → Format → File system: exFAT), plug it back into the Pi and run the setup again. |
 | `the scanner is recording` | Stop the recording, wait until the write LED goes out, run the setup again. |
