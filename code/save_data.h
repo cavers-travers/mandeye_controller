@@ -16,6 +16,8 @@ struct ScanChunk
 	std::unordered_map<uint32_t, std::string> lidars;
 	std::optional<std::deque<std::string>> gnss;
 	std::optional<std::deque<std::string>> gnssRaw;
+	// A stop scan is one 30 s file (about 12M points with two Mid-360); keep all of it.
+	bool stationary{false};
 };
 
 // Returns only after the LAZ and its accompanying files have been written and synced.
