@@ -1,6 +1,8 @@
 #include "LibCameraWrapper.h"
 #include "MjpegFrame.h"
 
+#include <algorithm>
+
 #include <bits/this_thread_sleep.h>
 using namespace libcamera;
 using namespace std::chrono_literals;
@@ -261,6 +263,8 @@ void LibCameraWrapper::AdjustSystemClock()
 	m_monoOffset = uint64_t(realtime_ns) - uint64_t(monotonic_ns);
 }
 
+nlohmann::json reportValue(const libcamera::ControlValue& value, const libcamera::ControlType type);
+
 bool LibCameraWrapper::start(int camNo, nlohmann::json config, StreamRole role)
 {
 	AdjustSystemClock();
@@ -349,6 +353,15 @@ bool LibCameraWrapper::start(int camNo, nlohmann::json config, StreamRole role)
 			{
 				continue;
 			}
+			// The saved config lists every control with its default. Setting a default changes nothing,
+			// and a USB camera refuses some of them (e.g. the exposure time while it sets the exposure
+			// itself), which stops the whole camera from starting. So only changed values are set.
+			const auto info =
+				std::find_if(m_controlsInfo.begin(), m_controlsInfo.end(), [&](const auto& control) { return control.first->name() == key; });
+			if(info != m_controlsInfo.end() && reportValue(info->second.def(), info->first->type()) == value)
+			{
+				continue;
+			}
 			try
 			{
 				if(value.is_null())
@@ -383,7 +396,19 @@ bool LibCameraWrapper::start(int camNo, nlohmann::json config, StreamRole role)
 		m_rateMs = config["rateMs"].get<uint32_t>();
 		std::cout << "Setting rate to " << m_rateMs.load() << std::endl;
 	}
-	m_camera->start(&m_controlList);
+	int started = m_camera->start(&m_controlList);
+	if(started < 0 && !m_controlList.empty())
+	{
+		std::cerr << "Camera did not start with the controls from the config (error " << started
+				  << "); starting it with its own settings. Check the \"picamera\" values in the config." << std::endl;
+		m_controlList.clear();
+		started = m_camera->start(&m_controlList);
+	}
+	if(started < 0)
+	{
+		std::cerr << "Camera did not start (error " << started << ")" << std::endl;
+		return false;
+	}
 	return true;
 }
 
