@@ -58,7 +58,7 @@ Mark each line when it behaves as described. For anything else, note what happen
 ### Lidar count
 
 - [ ] `LIDAR COUNT: 2`, one lidar disconnected, with display: after up to a minute `LIDAR COUNT ERROR` / `CONFIG: 2 FOUND: 1`; any button accepts; then `!LIDARS 1 OF 2` without the buzzer; recording works with one lidar.
-- [ ] The same without the display: one short beep every 30 s, recording works, `LOG.txt` has `found 1 of 2`.
+- [ ] The same without the display: one 1 s beep every 30 s, recording works, `LOG.txt` has `found 1 of 2`.
 - [ ] No lidar connected: the question (or warning) shows `FOUND: 0`; after accepting, a recording saves photos and no LAZ files.
 - [ ] After a restart with both lidars, no question and no warning.
 
@@ -73,7 +73,7 @@ Mark each line when it behaves as described. For anything else, note what happen
 ### Errors and warnings
 
 - [ ] Start without the USB drive: `USB DRIVE ERROR` / `NO DRIVE`, buzzer 1 s on and 1 s off; insert the drive: the scanner continues; `LOG.txt` has `ERROR NO DRIVE` and `CLEARED NO DRIVE`.
-- [ ] Unplug one lidar while recording: `!LIDAR n NO DATA`, one short beep every 30 s; `LOG.txt` has `WARNING` with the LAZ number, and `CLEARED` after plugging it back.
-- [ ] Two warnings at once (e.g. one lidar unplugged and a camera unplugged while recording): both alternate on line 5, two short beeps every 30 s, a `WARNING` line for each in `LOG.txt`.
+- [ ] Unplug one lidar while recording: `!LIDAR n NO DATA`, one 1 s beep every 30 s; `LOG.txt` has `WARNING` with the LAZ number, and `CLEARED` after plugging it back.
+- [ ] Two warnings at once (e.g. one lidar unplugged and a camera unplugged while recording): both alternate on line 5, two 1 s beeps 1 s apart every 30 s, a `WARNING` line for each in `LOG.txt`.
 - [ ] Two errors at once: switch off, pull the Ethernet cable out of the Pi and remove the USB drive, switch on. Expected `USB DRIVE ERROR +1` (the lidar driver could not start without the network) and in `LOG.txt` `ERROR  SDK/NETWORK FAIL (waiting behind the shown error)` once the drive is back. Insert the drive: `LIDAR INIT ERROR` / `SDK/NETWORK FAIL` shows. Pull the drive again: `LIDAR INIT ERROR +1` within 5 s.
 - [ ] Camera photos are saved and open normally in an image viewer.

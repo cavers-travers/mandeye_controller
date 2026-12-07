@@ -89,7 +89,7 @@ constexpr std::chrono::seconds kMenuTimeout{60};
 constexpr double kDataLowRatio = 0.7;
 //! The warning buzzer sounds once per this period while a warning lasts.
 constexpr std::chrono::seconds kWarningBeepPeriod{30};
-constexpr int kWarningBeepMs = 300; //! length of each warning beep and of the pause after it
+constexpr int kWarningBeepMs = 1000; //! length of each warning beep and of the pause after it
 
 std::mutex problemsMutex;
 std::string errorReason; //! Short reason of LIDAR_ERROR or USB_IO_ERROR, shown on the OLED
@@ -1428,7 +1428,7 @@ void stateWatcher()
 }
 
 //! Watches the scanner while it runs and keeps the list of warnings: problems that do not stop recording.
-//! While warnings last the buzzer sounds one short beep per warning every kWarningBeepPeriod.
+//! While warnings last the buzzer sounds one 1 s beep per warning every kWarningBeepPeriod.
 void healthWatcher()
 {
 	using namespace std::chrono_literals;
@@ -1616,7 +1616,7 @@ void healthWatcher()
 		if(!warnings.empty() && !quiet && gpioClientPtr && !disableBuzzer && now - lastBeep >= kWarningBeepPeriod)
 		{
 			lastBeep = now;
-			// One short beep per warning, so that the count is known without a display.
+			// One beep per warning, so that the count is known without a display.
 			std::vector<int> pattern;
 			for(size_t i = 0; i < warnings.size(); ++i)
 			{
