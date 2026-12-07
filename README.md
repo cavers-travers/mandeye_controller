@@ -149,7 +149,7 @@ You do not need this to install; it lists what changes on the Pi. Every step is 
 3. Pi 5: turns on the serial port for the lidar time sync (`dtoverlay=uart1-pi5` in `/boot/firmware/config.txt`). Turns on I2C for the display. Gives the account access to the pins, serial ports, I2C and camera. These need one restart.
 4. Creates the lidar network `mandeye-livox` on the Ethernet socket with the address `192.168.1.5`. Home Wi-Fi networks often use `192.168.1.x` too, so the connection keeps the router and the internet on Wi-Fi and sends only the scanner program's lidar traffic (from `192.168.1.5`) to the Ethernet socket.
 5. Sets the USB drive to open at `/media/usb` at every start and whenever it is plugged in (`/etc/fstab` and `/etc/udev/rules.d/99-mandeye-usb.rules`). The first change of each system file keeps a copy of the original (`/etc/fstab.before-mandeye`, `/boot/firmware/config.txt.before-mandeye`).
-6. Runs `mandeye-activate`, which checks everything once more and starts the scanner program at every power-on. Turns on the display service when a display answers at I2C address 0x3C or 0x3D, and one camera service per camera found.
+6. Runs `mandeye-activate`, which checks everything once more and starts the scanner program at every power-on. Turns on the display service when a display answers at I2C address 0x3C or 0x3D. Turns on the first camera service always (it waits for a camera, so the scanner can tell whether one is there) and a second one when two cameras are found.
 7. Waits for the scanner program and shows its state and the lidars found.
 
 ### Standard wiring
@@ -319,6 +319,7 @@ The recording settings live in one plain text file on the USB drive, `MANDEYE_CO
 | `FILE LENGTH [s]` | 1, 2, 5, 10, 20, 50 | 10 | Time covered by one continuous scanning file (`lidarNNNN.laz`, `imuNNNN.csv`, …). One file holds the points of all lidars, told apart by `laser_id` and `lidarNNNN.sn`. |
 | `STOP SCAN TIME [s]` | 10, 20, 30, 50 | 30 | Duration of a stop scan. |
 | `DECIMATION` | 1, 2, 4, 6, 8, 10 | 1 | Every n-th point of continuous scanning is saved; 1 keeps every point. Stop scans always keep every point. There is no other thinning. |
+| `CAMERA INSTALLED` | 0, 1 | 0 | Whether the scanner has a camera. With 1 and no camera found, the warning `NO CAMERA`. With 0 and a camera found, the value is changed to 1 in the file. The summary on the display shows `NOCAM` for 0. |
 | `CAMERA INTERVAL [s]` | 0.2, 0.3, 0.5, 1, 1.5, 2, 5, 10 | 0.5 | Time between photos. It overrides `rateMs` in `camN_config.json`, which the controller sets to match. |
 | `LIDAR COUNT` | 1, 2 | 1 | Lidars the scanner should find. When more are found, the value is corrected in the file. |
 
@@ -403,6 +404,7 @@ A warning does not stop recording. While warnings last, the buzzer sounds every 
 | `CAM n STOPPED` | During a recording, `CAMERA_n` received no file for 15 s after it had started saving photos. |
 | `BUFFER FULL DEC:n` | Saving fell behind the lidars, so decimation n and a longer camera interval are used for now. See [Automatic reduction](#automatic-reduction-when-saving-falls-behind). |
 | `LIDARS n OF m` | n lidars found, `LIDAR COUNT` is m. Silent once accepted on the display. |
+| `NO CAMERA` | `CAMERA INSTALLED` is 1, but the camera program has not started a camera for 15 s (checked from 90 s after power-on). Check the camera cable; `systemctl status mandeye_libcamera_cam0` tells more. |
 | `SETTINGS ERROR` | `MANDEYE_CONFIG.txt` has a value that is not allowed; its default is used. `LOG.txt` says which. |
 | `PI HOT` | The Raspberry Pi CPU is at 80 °C or more; clears below 75 °C. |
 

@@ -15,6 +15,10 @@
 #include <tuple>
 #include <vector>
 
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
 #include "../extras/utils/I2cProbe.h"
 #include "event_log.h"
 #include "save_data.h"
@@ -320,7 +324,7 @@ struct Ui
 };
 std::mutex uiMutex;
 Ui ui;
-constexpr int kMenuItems = 6;
+constexpr int kMenuItems = 7;
 constexpr size_t kPanelWidth = 21; // characters per OLED line
 
 //! "> FILE LENGTH:    10s": two columns for the cursor, the name, the value at the end of the line
@@ -350,6 +354,7 @@ std::vector<std::string> screenLines(const Ui& u)
 		{"FILE LENGTH:", std::to_string(s.fileLengthS) + "s"},
 		{"STOP SCAN TIME:", std::to_string(s.stopScanS) + "s"},
 		{"DECIMATION:", std::to_string(s.decimation)},
+		{"CAMERA INSTALLED:", std::to_string(s.cameraInstalled)},
 		{"CAM. INTERVAL:", settings::secondsText(s.cameraIntervalMs)},
 		{"LIDAR COUNT:", std::to_string(s.lidarCount)},
 		{"SAVE & EXIT", ""},
@@ -388,9 +393,12 @@ void changeMenuValue(Ui& u)
 		s.decimation = settings::nextValue(settings::kDecimations, s.decimation);
 		break;
 	case 3:
-		s.cameraIntervalMs = settings::nextValue(settings::kCameraIntervalsMs, s.cameraIntervalMs);
+		s.cameraInstalled = settings::nextValue(settings::kCameraInstalled, s.cameraInstalled);
 		break;
 	case 4:
+		s.cameraIntervalMs = settings::nextValue(settings::kCameraIntervalsMs, s.cameraIntervalMs);
+		break;
+	case 5:
 		s.lidarCount = settings::nextValue(settings::kLidarCounts, s.lidarCount);
 		break;
 	default:
@@ -408,6 +416,21 @@ void openLidarCountPrompt(int detected, int expected)
 		ui.promptExpected = expected;
 	}
 	publishScreen();
+}
+
+//! The camera program opens its page (port 8004 for camera 0) only once its camera has started.
+bool cameraProgramAnswers(uint16_t port = 8004)
+{
+	const int fd = socket(AF_INET, SOCK_STREAM, 0);
+	if(fd < 0)
+		return false;
+	sockaddr_in address{};
+	address.sin_family = AF_INET;
+	address.sin_port = htons(port);
+	address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	const bool answers = connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0;
+	close(fd);
+	return answers;
 }
 
 double readCpuTemperature()
@@ -518,6 +541,7 @@ std::string produceReport(bool reportUSB = true, const LazStats* saving = nullpt
 		j["settings"] = {{"file_length_s", s.fileLengthS},
 						 {"stop_scan_s", s.stopScanS},
 						 {"decimation", s.decimation},
+						 {"camera_installed", s.cameraInstalled},
 						 {"camera_interval_ms", s.cameraIntervalMs},
 						 {"lidar_count", s.lidarCount},
 						 {"auto_level", autoLevel.load()},
@@ -1441,6 +1465,7 @@ void healthWatcher()
 	constexpr auto kDriveLowTime = 15min;
 	constexpr auto kRateMinTime = 30s; // the drive write rate is measured over at least this time
 	constexpr auto kCameraSilence = 15s;
+	constexpr auto kCameraStartTime = 90s; // the camera service waits 20 s, then starts its camera
 
 	std::map<uint16_t, uint64_t> lastCounters;
 	std::map<uint16_t, double> usualRate; // packets per second, the best seen for each lidar
@@ -1455,6 +1480,8 @@ void healthWatcher()
 	double mbPerSecond = 0; // drive write rate of the current or last recording, 0 = unknown
 	std::map<std::string, std::pair<size_t, Clock::time_point>> cameraFiles; // per CAMERA_* dir: files, when it last grew
 	std::vector<std::string> cameraWarnings;
+	const auto watchStart = Clock::now();
+	int cameraMisses = 0; // consecutive windows without the camera program
 	auto lastBeep = Clock::now() - kWarningBeepPeriod;
 	std::vector<std::string> published;
 
@@ -1478,6 +1505,23 @@ void healthWatcher()
 		{
 			const double seconds = std::chrono::duration<double>(now - lastSample).count();
 			lastSample = now;
+
+			// CAMERA INSTALLED: a camera found sets it to 1; with 1 and no camera, NO CAMERA (after the
+			// camera service had time to start, and for three windows in a row, as it restarts on failure).
+			if(cameraProgramAnswers())
+			{
+				cameraMisses = 0;
+				Settings s = getSettings();
+				if(!s.cameraInstalled)
+				{
+					s.cameraInstalled = 1;
+					saveSettings(s, "camera found, CAMERA INSTALLED 0 -> 1");
+				}
+			}
+			else if(now - watchStart > kCameraStartTime)
+			{
+				++cameraMisses;
+			}
 
 			// A lidar sends packets at a fixed rate whatever it sees, so a lower rate means lost data.
 			const auto counters = lidarClientPtr ? lidarClientPtr->getPacketCounters() : std::map<uint16_t, uint64_t>{};
@@ -1591,6 +1635,8 @@ void healthWatcher()
 		}
 		for(const auto& warning : cameraWarnings)
 			warnings.push_back(warning);
+		if(cameraMisses >= 3 && getSettings().cameraInstalled)
+			warnings.push_back("NO CAMERA");
 
 		std::vector<std::string> shown = warnings;
 		shown.insert(shown.end(), silent.begin(), silent.end());

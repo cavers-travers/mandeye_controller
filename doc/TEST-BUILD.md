@@ -41,6 +41,9 @@ Mark each line when it behaves as described. For anything else, note what happen
 - [ ] With two lidars connected and `LIDAR COUNT: 1`, the file is changed to `2` after start (`LOG.txt`: `found 2 lidars, LIDAR COUNT 1 -> 2`).
 - [ ] Change `FILE LENGTH` to `5` on a computer or phone, put the drive back, restart the scanner: continuous scanning files cover about 5 s (`lidarNNNN.laz` appear every 5 s).
 - [ ] Write a value that is not allowed (e.g. `DECIMATION: 3`): the warning `SETTINGS ERROR` appears and `LOG.txt` names `DECIMATION`; the default (1) is used.
+- [ ] `CAMERA INSTALLED: 1`, camera unplugged: about 2 minutes after power-on the warning `NO CAMERA`; plug the camera in: the warning clears within about a minute.
+- [ ] `CAMERA INSTALLED: 0`, camera connected: the file is changed to `1` (`LOG.txt`: `camera found, CAMERA INSTALLED 0 -> 1`).
+- [ ] The menu has the line `CAMERA INSTALLED:` and changes it between 0 and 1; the summary shows `NOCAM` for 0.
 - [ ] `CAMERA INTERVAL [s]: 1`: photos in `CAMERA_0` about one per second; `rateMs` in `cam0_config.json` becomes `1000`.
 - [ ] A recording directory holds `MANDEYE_CONFIG_from_lidarNNNN.txt`, NNNN being the first file of that recording.
 

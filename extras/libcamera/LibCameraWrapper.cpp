@@ -280,7 +280,7 @@ bool LibCameraWrapper::start(int camNo, nlohmann::json config, StreamRole role)
 	{
 		std::cout << camera->id() << std::endl;
 	}
-	if(camNo > cameras.size())
+	if(camNo >= static_cast<int>(cameras.size()))
 	{
 		std::cout << "Camera number " << camNo << " is out of range." << std::endl;
 		m_cm->stop();

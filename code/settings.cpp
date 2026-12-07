@@ -16,7 +16,7 @@ namespace mandeye
 bool Settings::operator==(const Settings& other) const
 {
 	return fileLengthS == other.fileLengthS && stopScanS == other.stopScanS && decimation == other.decimation &&
-		   cameraIntervalMs == other.cameraIntervalMs && lidarCount == other.lidarCount;
+		   cameraInstalled == other.cameraInstalled && cameraIntervalMs == other.cameraIntervalMs && lidarCount == other.lidarCount;
 }
 
 namespace settings
@@ -28,6 +28,7 @@ enum class Key
 	FileLength,
 	StopScan,
 	Decimation,
+	CameraInstalled,
 	CameraInterval,
 	LidarCount,
 };
@@ -38,6 +39,7 @@ const std::vector<std::pair<std::string, Key>> kKeyNames{
 	{"STOP SCAN TIME", Key::StopScan},
 	{"STOP SCAN", Key::StopScan},
 	{"DECIMATION", Key::Decimation},
+	{"CAMERA INSTALLED", Key::CameraInstalled},
 	{"CAMERA INTERVAL", Key::CameraInterval},
 	{"CAM. INTERVAL", Key::CameraInterval},
 	{"CAM INTERVAL", Key::CameraInterval},
@@ -49,6 +51,7 @@ const std::map<Key, std::string> kWrittenKey{
 	{Key::FileLength, "FILE LENGTH [s]"},
 	{Key::StopScan, "STOP SCAN TIME [s]"},
 	{Key::Decimation, "DECIMATION"},
+	{Key::CameraInstalled, "CAMERA INSTALLED"},
 	{Key::CameraInterval, "CAMERA INTERVAL [s]"},
 	{Key::LidarCount, "LIDAR COUNT"},
 };
@@ -138,6 +141,8 @@ std::string valueText(const Settings& s, Key key)
 		return std::to_string(s.stopScanS);
 	case Key::Decimation:
 		return std::to_string(s.decimation);
+	case Key::CameraInstalled:
+		return std::to_string(s.cameraInstalled);
 	case Key::CameraInterval: {
 		std::string text = secondsText(s.cameraIntervalMs);
 		return text.substr(0, text.size() - 1); // without the "s", the unit is in the key
@@ -174,6 +179,13 @@ std::string defaultText(const Settings& s)
 	  << "# A value of 1 means all lidar data will be saved;\n"
 	  << "# a value of 10 means only every tenth point will be saved.\n"
 	  << "# Stop scans are never decimated.\n"
+	  << "\n"
+	  << "CAMERA INSTALLED: " << valueText(s, Key::CameraInstalled) << "\n"
+	  << "# available values: 0; 1;\n"
+	  << "# default value: 0\n"
+	  << "# It tells Mandeye whether a camera is installed.\n"
+	  << "# If the value is 1 and no camera is detected, you will receive a warning.\n"
+	  << "# If the value is 0 and a camera is detected, it is changed to 1 automatically.\n"
 	  << "\n"
 	  << "CAMERA INTERVAL [s]: " << valueText(s, Key::CameraInterval) << "\n"
 	  << "# available values: 0.2; 0.3; 0.5; 1; 1.5; 2; 5; 10;\n"
@@ -293,6 +305,12 @@ LoadResult load(const std::filesystem::path& file)
 			else
 				result.problems.push_back("DECIMATION");
 			break;
+		case Key::CameraInstalled:
+			if(isWhole && allowed(kCameraInstalled, whole))
+				s.cameraInstalled = whole;
+			else
+				result.problems.push_back("CAMERA INSTALLED");
+			break;
 		case Key::CameraInterval: {
 			const int ms = isNumber ? static_cast<int>(std::lround(number * 1000)) : -1;
 			if(allowed(kCameraIntervalsMs, ms))
@@ -368,7 +386,8 @@ std::string summary(const Settings& s)
 {
 	std::string camera = secondsText(s.cameraIntervalMs);
 	camera.pop_back();
-	return std::to_string(s.fileLengthS) + "s DEC" + std::to_string(s.decimation) + " CAM" + camera + " L" + std::to_string(s.lidarCount);
+	camera = s.cameraInstalled ? "CAM" + camera : "NOCAM";
+	return std::to_string(s.fileLengthS) + "s DEC" + std::to_string(s.decimation) + " " + camera + " L" + std::to_string(s.lidarCount);
 }
 
 int nextValue(const std::vector<int>& values, int current)

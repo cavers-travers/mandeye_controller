@@ -524,13 +524,15 @@ def extras():
         ok(f"display found at I2C address 0x{address:02X}: turned on")
     else:
         ok("no display found (the scanner works without it; the settings menu needs it)")
+    # The first camera service always runs: it waits for a camera, so one plugged in later works too
+    # and the controller can tell whether a camera is there (CAMERA INSTALLED in MANDEYE_CONFIG.txt).
     cameras = count_cameras()
     for number, unit in enumerate(CAMERAS):
-        set_service(unit, cameras > number)
+        set_service(unit, number == 0 or cameras > number)
     if cameras:
         ok(f"cameras found: {cameras}, photos are saved during recording")
     else:
-        ok("no camera found (the scanner works without it)")
+        ok("no camera found now; the camera service waits for one (the scanner works without it)")
 
 
 # ---------------------------------------------------------------- start and final check
