@@ -114,7 +114,7 @@ Settings getSettings()
 	return currentSettings;
 }
 
-//! The reason of a second error that will show once the current one is cleared; empty when there is none.
+//! The reason of a second error (the OLED shows both in turn); empty when there is none.
 void setNextErrorReason(const std::string& reason)
 {
 	std::string previous;
@@ -957,7 +957,7 @@ void stateWatcher()
 		}
 		oldState = app_state;
 
-		// One error is shown at a time; a second one is marked "+1" and named in LOG.txt.
+		// The state holds one error; a second one is published so the OLED shows both in turn, and LOG.txt names it.
 		if(app_state == States::LIDAR_ERROR)
 		{
 			if(const auto now = std::chrono::steady_clock::now(); now - lastNextErrorCheck >= std::chrono::seconds(5))

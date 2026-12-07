@@ -352,11 +352,11 @@ Each file is saved while the next one is being recorded. If saving a file takes 
 
 | | Display | Buzzer and LEDs | LOG.txt |
 |---|---|---|---|
-| Error: the scanner cannot record | Line 1 `LIDAR INIT ERROR` or `USB DRIVE ERROR` (with `+1` when a second error waits), line 2 the reason | Buzzer and LEDs 1 s on, 1 s off, continuously | `ERROR` line, `CLEARED` when it is over |
+| Error: the scanner cannot record | Line 1 `LIDAR INIT ERROR` or `USB DRIVE ERROR`, line 2 the reason; two errors in turn, 3 s each, marked `1/2` and `2/2` | Buzzer and LEDs 1 s on, 1 s off, continuously | `ERROR` line, `CLEARED` when it is over |
 | Warning: recording goes on | Line 5 `!` and the warning; several warnings in turn, 2 s each, with the cameras | Every 30 s one 1 s beep per warning, 1 s apart (two warnings: two beeps) | `WARNING` line for each, `CLEARED` when it is over |
 | Accepted on the display | Line 5 `!` and the warning | Silent | `LIDARS` line |
 
-An error comes first: while there is one, its continuous signal replaces the warning beeps, and the warnings still show on the display. The scanner shows one error at a time. When a second error waits behind it (for example no drive and no lidar), line 1 ends with `+1` and `LOG.txt` names it; it shows when the first one is cleared.
+An error comes first: while there is one, its continuous signal replaces the warning beeps, and the warnings still show on the display. When there are two errors at once (for example no drive and no lidar), the display shows them in turn, 3 s each, with `1/2` and `2/2` at the end of line 1, and `LOG.txt` names both. The scanner deals with error 1/2 first: after you remove its cause, the other one remains.
 
 A warning cannot be silenced with a button: remove its cause. The display shows the reason of every error and warning. **Without a display**, 1-second beeps every 30 seconds mean warnings, one beep for each: check the lidars (all connected and powered, windows clean, not hot), the space left on the USB drive, the cameras and the temperature of the Raspberry Pi. `LOG.txt` on the drive tells which problem it was.
 
@@ -377,7 +377,7 @@ The controller appends a line to `LOG.txt` on the USB drive for each recording s
 
 ### Errors and warnings
 
-An error stops the scanner. Its LEDs and the buzzer go 1 s on, 1 s off, for as long as it lasts. `/json/status` and the OLED give the reason in `errorReason`. A second error waiting behind it is in `nextErrorReason` (the OLED adds `+1`).
+An error stops the scanner. Its LEDs and the buzzer go 1 s on, 1 s off, for as long as it lasts. `/json/status` and the OLED give the reason in `errorReason`. A second error at the same time is in `nextErrorReason` (the OLED shows both in turn).
 
 | State | `errorReason` | Cause |
 |---|---|---|

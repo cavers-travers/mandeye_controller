@@ -334,9 +334,20 @@ int main(void)
 
 		std::ostringstream l1, l2, l3, l4;
 		// Line 1: state; the stop scan shows how long it has been recording
-		l1 << shortMode(mode);
+		// Two errors at once: each in turn for 3 s, numbered 1/2 and 2/2; the first is the one the scanner acts on.
+		std::string shownMode = mode, shownReason = errorReason;
 		if(isError(mode) && !nextErrorReason.empty())
-			l1 << " +1"; // another error shows once this one is cleared
+		{
+			const bool second = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count() / 3 % 2 == 1;
+			if(second)
+			{
+				shownMode = mode == "USB_IO_ERROR" ? "LIDAR_ERROR" : "USB_IO_ERROR";
+				shownReason = nextErrorReason;
+			}
+			l1 << shortMode(shownMode) << (second ? " 2/2" : " 1/2");
+		}
+		else
+			l1 << shortMode(mode);
 		if(mode == "STOP_SCAN_IN_PROGRESS")
 		{
 			const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - modeSince).count();
@@ -345,7 +356,7 @@ int main(void)
 		// Line 2: the reason of an error, or T recording time, R time left on the drive, free space
 		if(isError(mode))
 		{
-			l2 << errorReason;
+			l2 << shownReason;
 		}
 		else
 		{
