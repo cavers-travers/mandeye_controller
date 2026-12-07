@@ -25,6 +25,8 @@ public:
 	void SetLastLaz(int decimationStep, uint64_t pointsCount);
 	//! Short reason of LIDAR_ERROR or USB_IO_ERROR; empty when there is no error.
 	void SetErrorReason(const std::string& reason);
+	//! Reason of a second error waiting behind the shown one; empty when there is none.
+	void SetNextErrorReason(const std::string& reason);
 	//! Problems that do not stop recording, e.g. "LIDAR 1 DIRTY".
 	void SetWarnings(const std::vector<std::string>& warnings);
 	//! Free space the controller keeps on the drive; recording stops below it.
@@ -45,6 +47,7 @@ private:
 	int m_lastDecimationStep{0}; // 0 until the first LAZ is saved
 	uint64_t m_lastPointsCount{0};
 	std::string m_errorReason;
+	std::string m_nextErrorReason;
 	std::vector<std::string> m_warnings;
 	float m_minFreeMb{0};
 	std::vector<std::string> m_screen;

@@ -15,6 +15,7 @@ constexpr const char* STOP_SCAN_DIRECTORY = "stopScanDirectory";
 constexpr const char* DECIMATION = "decimation";
 constexpr const char* POINTS = "points";
 constexpr const char* ERROR_REASON = "errorReason";
+constexpr const char* NEXT_ERROR_REASON = "nextErrorReason"; // a second error waiting behind the shown one
 constexpr const char* WARNINGS = "warnings";
 constexpr const char* MIN_FREE_MB = "minFreeMb";
 constexpr const char* SCREEN = "screen"; // lines replacing the OLED status: settings menu, questions

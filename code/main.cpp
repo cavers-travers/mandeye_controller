@@ -89,9 +89,11 @@ constexpr std::chrono::seconds kMenuTimeout{60};
 constexpr double kDataLowRatio = 0.7;
 //! The warning buzzer sounds once per this period while a warning lasts.
 constexpr std::chrono::seconds kWarningBeepPeriod{30};
+constexpr int kWarningBeepMs = 300; //! length of each warning beep and of the pause after it
 
 std::mutex problemsMutex;
 std::string errorReason; //! Short reason of LIDAR_ERROR or USB_IO_ERROR, shown on the OLED
+std::string nextErrorReason; //! A second error waiting behind the shown one (the scanner shows one at a time)
 std::string lidarErrorReason; //! Why isLidarError was set
 std::vector<std::string> activeWarnings; //! Problems that do not stop recording
 std::string recordingDirectory; //! continuousScanning directory of this session, for the camera check
@@ -110,6 +112,25 @@ Settings getSettings()
 {
 	std::lock_guard<std::mutex> lock(settingsMutex);
 	return currentSettings;
+}
+
+//! The reason of a second error that will show once the current one is cleared; empty when there is none.
+void setNextErrorReason(const std::string& reason)
+{
+	std::string previous;
+	{
+		std::lock_guard<std::mutex> lock(problemsMutex);
+		if(nextErrorReason == reason)
+			return;
+		previous = nextErrorReason;
+		nextErrorReason = reason;
+	}
+	if(publisherPtr)
+		publisherPtr->SetNextErrorReason(reason);
+	if(!reason.empty())
+		eventLog.add("ERROR", reason + " (waiting behind the shown error)");
+	else
+		eventLog.add("CLEARED", previous + " (waiting behind the shown error)");
 }
 
 void setErrorReason(const std::string& reason)
@@ -489,6 +510,7 @@ std::string produceReport(bool reportUSB = true, const LazStats* saving = nullpt
 	{
 		std::lock_guard<std::mutex> lock(problemsMutex);
 		j["errorReason"] = errorReason;
+		j["nextErrorReason"] = nextErrorReason;
 		j["warnings"] = activeWarnings;
 	}
 	{
@@ -920,6 +942,7 @@ void stateWatcher()
 	};
 	bool resourcesChecked = false;
 	auto lastDriveCheck = std::chrono::steady_clock::now();
+	auto lastNextErrorCheck = std::chrono::steady_clock::now() - std::chrono::seconds(5);
 
 	unsigned usbErrorObservations = 0;
 	while(isRunning)
@@ -933,6 +956,24 @@ void stateWatcher()
 			std::cout << "State transtion from " << StatesToString.at(oldState) << " to " << StatesToString.at(app_state) << std::endl;
 		}
 		oldState = app_state;
+
+		// One error is shown at a time; a second one is marked "+1" and named in LOG.txt.
+		if(app_state == States::LIDAR_ERROR)
+		{
+			if(const auto now = std::chrono::steady_clock::now(); now - lastNextErrorCheck >= std::chrono::seconds(5))
+			{
+				lastNextErrorCheck = now;
+				setNextErrorReason(driveProblem());
+			}
+		}
+		else if(app_state == States::USB_IO_ERROR)
+		{
+			setNextErrorReason(isLidarError ? getLidarErrorReason() : std::string());
+		}
+		else
+		{
+			setNextErrorReason("");
+		}
 
 		if(app_state == States::LIDAR_ERROR)
 		{
@@ -1387,7 +1428,7 @@ void stateWatcher()
 }
 
 //! Watches the scanner while it runs and keeps the list of warnings: problems that do not stop recording.
-//! While a warning lasts the buzzer sounds 1 s every kWarningBeepPeriod.
+//! While warnings last the buzzer sounds one short beep per warning every kWarningBeepPeriod.
 void healthWatcher()
 {
 	using namespace std::chrono_literals;
@@ -1575,7 +1616,14 @@ void healthWatcher()
 		if(!warnings.empty() && !quiet && gpioClientPtr && !disableBuzzer && now - lastBeep >= kWarningBeepPeriod)
 		{
 			lastBeep = now;
-			gpioClientPtr->beep({1000}); // blocks only this thread
+			// One short beep per warning, so that the count is known without a display.
+			std::vector<int> pattern;
+			for(size_t i = 0; i < warnings.size(); ++i)
+			{
+				pattern.push_back(kWarningBeepMs); // on
+				pattern.push_back(kWarningBeepMs); // off
+			}
+			gpioClientPtr->beep(pattern); // blocks only this thread
 		}
 	}
 }

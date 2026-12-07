@@ -45,6 +45,7 @@ void Publisher::worker()
 			data["decimation"] = m_lastDecimationStep;
 			data["points"] = m_lastPointsCount;
 			data["errorReason"] = m_errorReason;
+			data["nextErrorReason"] = m_nextErrorReason;
 			data["warnings"] = m_warnings;
 			data["minFreeMb"] = m_minFreeMb;
 			data["screen"] = m_screen;
@@ -89,6 +90,11 @@ void Publisher::SetErrorReason(const std::string& reason)
 {
 	std::unique_lock<std::mutex> lock(m_mutex);
 	m_errorReason = reason;
+}
+void Publisher::SetNextErrorReason(const std::string& reason)
+{
+	std::unique_lock<std::mutex> lock(m_mutex);
+	m_nextErrorReason = reason;
 }
 void Publisher::SetWarnings(const std::vector<std::string>& warnings)
 {

@@ -341,7 +341,7 @@ After power-on the controller waits up to 60 s for the lidars, as they take a wh
 
 - **More lidars than `LIDAR COUNT`:** recording uses all of them and the file is corrected. Nothing is reported as wrong.
 - **Fewer lidars, with a display:** the display shows `LIDAR COUNT ERROR`, the configured and found counts and `PRESS ANY BUTTON`. A press accepts recording with the lidars found until power off; the file is not changed, because the usual cause is a loose cable that should not go unnoticed the next day. After the press `LIDARS n OF m` stays on the display without the buzzer.
-- **Fewer lidars, without a display:** the warning `LIDARS n OF m` (buzzer 1 s every 30 s). Recording works with the lidars found. The warning cannot be silenced with a button: connect the missing lidar or change `LIDAR COUNT` in the file.
+- **Fewer lidars, without a display:** the warning `LIDARS n OF m` (one short beep every 30 s, more when there are other warnings). Recording works with the lidars found. The warning cannot be silenced with a button: connect the missing lidar or change `LIDAR COUNT` in the file.
 - **No lidar at all** is handled the same way, so the scanner can be used for development without one. Recording then saves photos only, no LAZ files.
 
 #### Automatic reduction when saving falls behind
@@ -352,11 +352,13 @@ Each file is saved while the next one is being recorded. If saving a file takes 
 
 | | Display | Buzzer and LEDs | LOG.txt |
 |---|---|---|---|
-| Error: the scanner cannot record | Line 1 `LIDAR INIT ERROR` or `USB DRIVE ERROR`, line 2 the reason | Buzzer and LEDs 1 s on, 1 s off, continuously | `ERROR` line, `CLEARED` when it is over |
-| Warning: recording goes on | Line 5 `!` and the warning, in turn with the cameras | Buzzer 1 s every 30 s | `WARNING` line, `CLEARED` when it is over |
+| Error: the scanner cannot record | Line 1 `LIDAR INIT ERROR` or `USB DRIVE ERROR` (with `+1` when a second error waits), line 2 the reason | Buzzer and LEDs 1 s on, 1 s off, continuously | `ERROR` line, `CLEARED` when it is over |
+| Warning: recording goes on | Line 5 `!` and the warning; several warnings in turn, 2 s each, with the cameras | Every 30 s one short beep per warning (two warnings: two beeps) | `WARNING` line for each, `CLEARED` when it is over |
 | Accepted on the display | Line 5 `!` and the warning | Silent | `LIDARS` line |
 
-A warning cannot be silenced with a button: remove its cause. The display shows the reason of every error and warning. **Without a display**, a long beep every 30 seconds means a warning: check the lidars (all connected and powered, windows clean, not hot), the space left on the USB drive, the cameras and the temperature of the Raspberry Pi. `LOG.txt` on the drive tells which problem it was.
+An error comes first: while there is one, its continuous signal replaces the warning beeps, and the warnings still show on the display. The scanner shows one error at a time. When a second error waits behind it (for example no drive and no lidar), line 1 ends with `+1` and `LOG.txt` names it; it shows when the first one is cleared.
+
+A warning cannot be silenced with a button: remove its cause. The display shows the reason of every error and warning. **Without a display**, short beeps every 30 seconds mean warnings, one beep for each: check the lidars (all connected and powered, windows clean, not hot), the space left on the USB drive, the cameras and the temperature of the Raspberry Pi. `LOG.txt` on the drive tells which problem it was.
 
 #### LOG.txt
 
@@ -375,7 +377,7 @@ The controller appends a line to `LOG.txt` on the USB drive for each recording s
 
 ### Errors and warnings
 
-An error stops the scanner. Its LEDs and the buzzer go 1 s on, 1 s off, for as long as it lasts. `/json/status` and the OLED give the reason in `errorReason`.
+An error stops the scanner. Its LEDs and the buzzer go 1 s on, 1 s off, for as long as it lasts. `/json/status` and the OLED give the reason in `errorReason`. A second error waiting behind it is in `nextErrorReason` (the OLED adds `+1`).
 
 | State | `errorReason` | Cause |
 |---|---|---|
@@ -387,7 +389,7 @@ An error stops the scanner. Its LEDs and the buzzer go 1 s on, 1 s off, for as l
 | `USB_IO_ERROR` | `DRIVE FULL` | Less than 100 MB is free, so the next file may not fit. A recording stops there in an orderly way, with its last file whole. Clears when a drive with space is mounted. |
 | `USB_IO_ERROR` | `CANNOT WRITE`, `WRITE FAILED` | The session directories could not be created, or a file could not be written. Check the drive and restart. |
 
-A warning does not stop recording. The buzzer sounds for 1 s every 30 s while one lasts, except during an error and the startup lidar check. `/json/status` lists them in `warnings`; lidars are numbered as in `lidarNNNN.sn`.
+A warning does not stop recording. While warnings last, the buzzer sounds every 30 s one short beep (0.3 s) per warning, except during an error and the startup lidar check. `/json/status` lists them in `warnings`; lidars are numbered as in `lidarNNNN.sn`.
 
 | Warning | Cause |
 |---|---|

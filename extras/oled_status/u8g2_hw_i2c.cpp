@@ -32,6 +32,7 @@ std::string stopScanTarget;
 int decimationStep{0}; // 0 until the controller has saved a LAZ
 uint64_t pointsCount{0};
 std::string errorReason;
+std::string nextErrorReason;
 std::vector<std::string> warnings;
 double minFreeMb{0};
 std::vector<std::string> screen; // menu or question lines from the controller, shown instead of the status
@@ -202,6 +203,8 @@ void clientThread()
 			state::pointsCount = j[keys::POINTS].get<uint64_t>();
 		if(j.contains(keys::ERROR_REASON))
 			state::errorReason = j[keys::ERROR_REASON].get<std::string>();
+		if(j.contains(keys::NEXT_ERROR_REASON))
+			state::nextErrorReason = j[keys::NEXT_ERROR_REASON].get<std::string>();
 		if(j.contains(keys::WARNINGS))
 			state::warnings = j[keys::WARNINGS].get<std::vector<std::string>>();
 		if(j.contains(keys::MIN_FREE_MB))
@@ -255,7 +258,7 @@ int main(void)
 
 	for(;; ++tick)
 	{
-		std::string mode, continuousPath, stopScanPath, errorReason, settingsSummary;
+		std::string mode, continuousPath, stopScanPath, errorReason, nextErrorReason, settingsSummary;
 		std::vector<std::string> warnings, screen;
 		bool settingsMenu;
 		int decimation;
@@ -269,6 +272,7 @@ int main(void)
 			decimation = state::decimationStep;
 			points = state::pointsCount;
 			errorReason = state::errorReason;
+			nextErrorReason = state::nextErrorReason;
 			warnings = state::warnings;
 			minFreeMb = state::minFreeMb;
 			screen = state::screen;
@@ -331,6 +335,8 @@ int main(void)
 		std::ostringstream l1, l2, l3, l4;
 		// Line 1: state; the stop scan shows how long it has been recording
 		l1 << shortMode(mode);
+		if(isError(mode) && !nextErrorReason.empty())
+			l1 << " +1"; // another error shows once this one is cleared
 		if(mode == "STOP_SCAN_IN_PROGRESS")
 		{
 			const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - modeSince).count();
