@@ -88,7 +88,7 @@ constexpr std::chrono::seconds kMenuTimeout{60};
 //! A lidar whose packet rate drops below this share of its usual rate is reported as DATA LOW.
 constexpr double kDataLowRatio = 0.7;
 //! The warning buzzer sounds once per this period while a warning lasts.
-constexpr std::chrono::seconds kWarningBeepPeriod{20};
+constexpr std::chrono::seconds kWarningBeepPeriod{30};
 
 std::mutex problemsMutex;
 std::string errorReason; //! Short reason of LIDAR_ERROR or USB_IO_ERROR, shown on the OLED
