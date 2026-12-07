@@ -147,7 +147,7 @@ You do not need this to install; it lists what changes on the Pi. Every step is 
 1. Checks the system (Raspberry Pi OS Bookworm, 64-bit) and the board (Raspberry Pi 4 or 5). Stops the scanner program if it runs and is not recording.
 2. Writes the standard wiring of the board to `/etc/mandeye/device.json`. An existing file is kept, so your own changes survive.
 3. Pi 5: turns on the serial port for the lidar time sync (`dtoverlay=uart1-pi5` in `/boot/firmware/config.txt`). Turns on I2C for the display. Gives the account access to the pins, serial ports, I2C and camera. These need one restart.
-4. Creates the lidar network `mandeye-livox` on the Ethernet socket with the address `192.168.1.5`.
+4. Creates the lidar network `mandeye-livox` on the Ethernet socket with the address `192.168.1.5`. Home Wi-Fi networks often use `192.168.1.x` too, so the connection keeps the router and the internet on Wi-Fi and sends only the scanner program's lidar traffic (from `192.168.1.5`) to the Ethernet socket.
 5. Sets the USB drive to open at `/media/usb` at every start and whenever it is plugged in (`/etc/fstab` and `/etc/udev/rules.d/99-mandeye-usb.rules`). The first change of each system file keeps a copy of the original (`/etc/fstab.before-mandeye`, `/boot/firmware/config.txt.before-mandeye`).
 6. Runs `mandeye-activate`, which checks everything once more and starts the scanner program at every power-on. Turns on the display service when a display answers at I2C address 0x3C or 0x3D, and one camera service per camera found.
 7. Waits for the scanner program and shows its state and the lidars found.

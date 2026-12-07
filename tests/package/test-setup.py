@@ -74,6 +74,16 @@ class Drive(unittest.TestCase):
         self.assertIn('ENV{SYSTEMD_WANTS}+="media-usb.mount"', rule)
 
 
+class Network(unittest.TestCase):
+    def test_wifi_on_the_same_network_keeps_the_internet(self):
+        settings = dict(zip(*[iter(setup.lidar_connection_settings())] * 2))
+        self.assertEqual(settings['ipv4.addresses'], '192.168.1.5/24')
+        self.assertEqual(settings['ipv4.never-default'], 'yes')
+        self.assertGreater(int(settings['ipv4.route-metric']), 600)  # Wi-Fi uses 600
+        self.assertEqual(settings['ipv4.routes'], '192.168.1.0/24 table=100')
+        self.assertEqual(settings['ipv4.routing-rules'], 'priority 100 from 192.168.1.5 table 100')
+
+
 class Status(unittest.TestCase):
     def test_lidar_serials(self):
         two = {'lidar': {'multi': {'LivoxLidarInfo': [{'sn': 'A'}, {'sn': 'B'}]}, 'LivoxLidarInfo': {'sn': 'A'}}}

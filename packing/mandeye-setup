@@ -265,6 +265,33 @@ def add_groups(user):
 
 # ---------------------------------------------------------------- lidar network
 
+LIDAR_TABLE = 100
+
+
+def lidar_connection_settings():
+    """nmcli settings of the lidar network.
+
+    Home Wi-Fi often uses 192.168.1.x as well. The lidar network's own route therefore gets a
+    worse metric than Wi-Fi, so the router and the internet stay on Wi-Fi, and traffic from the
+    lidar address (the Livox SDK binds its sockets to it) uses a separate table that sends the
+    whole 192.168.1.x network to the Ethernet socket."""
+    host = ADDRESS.split("/")[0]
+    network = ".".join(host.split(".")[:3]) + ".0/" + ADDRESS.split("/")[1]
+    return ["connection.interface-name", INTERFACE, "ipv4.method", "manual", "ipv4.addresses", ADDRESS,
+            "ipv4.never-default", "yes", "ipv4.route-metric", "2000",
+            "ipv4.routes", f"{network} table={LIDAR_TABLE}",
+            "ipv4.routing-rules", f"priority 100 from {host} table {LIDAR_TABLE}",
+            "ipv6.method", "disabled", "connection.autoconnect", "yes", "connection.autoconnect-priority", "10"]
+
+
+def wifi_address_conflict():
+    """The Wi-Fi addresses equal to the lidar address (then neither network works reliably)."""
+    host = ADDRESS.split("/")[0]
+    listing = json.loads(run("ip", "-j", "-4", "address", "show", capture=True).stdout or "[]")
+    return [link["ifname"] for link in listing if link.get("ifname") != INTERFACE
+            and any(item.get("local") == host for item in link.get("addr_info", []))]
+
+
 def network():
     if not shutil.which("nmcli") or run("nmcli", "-t", "-f", "RUNNING", "general", capture=True,
                                         check=False).stdout.strip() != "running":
@@ -275,14 +302,15 @@ def network():
              "the lidars, so connect the Pi to Wi-Fi first.")
         if not ask_yes("Continue anyway (the cable internet will stop)?"):
             raise SetupError("stopped at your request. Connect to Wi-Fi and run the setup again.")
-    settings = ["connection.interface-name", INTERFACE, "ipv4.method", "manual", "ipv4.addresses", ADDRESS,
-                "ipv4.never-default", "yes", "ipv6.method", "disabled", "connection.autoconnect", "yes",
-                "connection.autoconnect-priority", "10"]
+    settings = lidar_connection_settings()
     exists = run("nmcli", "-t", "-f", "NAME", "connection", "show", capture=True).stdout.splitlines()
     if CONNECTION in exists:
         run("nmcli", "connection", "modify", CONNECTION, *settings)
     else:
         run("nmcli", "connection", "add", "type", "ethernet", "con-name", CONNECTION, *settings)
+    for name in wifi_address_conflict():
+        note(f"{name} (Wi-Fi) has the lidar address {ADDRESS.split('/')[0]} too. Give the Pi another address "
+             "in the router's settings, otherwise the lidars and the Wi-Fi disturb each other.")
     up = run("nmcli", "connection", "up", CONNECTION, check=False, capture=True, timeout=60)
     if up.returncode == 0:
         ok(f"lidar network on {INTERFACE}: {ADDRESS.split('/')[0]}")
