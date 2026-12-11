@@ -49,7 +49,7 @@ Mark each line when it behaves as described. For anything else, note what happen
 
 ### OLED and menu
 
-- [ ] In IDLE, line 4 alternates between the settings summary (e.g. `10s DEC1 CAM0.5 L2`) and `BOTH BTNS: SETTINGS`.
+- [ ] In IDLE with nothing on line 5: line 4 shows the settings summary (e.g. `10s DEC1 CAM0.5 L2`) and line 5 `BOTH BTNS: SETTINGS`, nothing alternates. With a warning on line 5, line 4 shows the summary and `BOTH BTNS: SETTINGS` in turn.
 - [ ] A short press and release of one button still starts a continuous scan or a stop scan.
 - [ ] Holding one button and pressing the other, then releasing both, opens the menu and starts no scan.
 - [ ] Stop scan button moves `>` down; the list scrolls to `SAVE & EXIT`; continuous scanning button changes the value.

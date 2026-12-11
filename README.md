@@ -327,7 +327,7 @@ A line is `NAME [unit]: value`; lines starting with `#` are comments. A decimal 
 
 #### Settings menu on the OLED
 
-When an OLED display answers on I2C (address 0x3C or 0x3D) and the scanner is `IDLE`, line 4 of the display alternates between the settings summary (e.g. `10s DEC1 CAM0.5 L2`) and `BOTH BTNS: SETTINGS`. Without a display both buttons do nothing, so nobody can enter a menu they cannot see.
+When an OLED display answers on I2C (address 0x3C or 0x3D) and the scanner is `IDLE`, line 4 of the display shows the settings summary (e.g. `10s DEC1 CAM0.5 L2`) and line 5 `BOTH BTNS: SETTINGS`. When line 5 is taken by warnings or camera counts, line 4 shows the two in turn, 2 s each. Without a display both buttons do nothing, so nobody can enter a menu they cannot see.
 
 - Hold one button and press the other, then release both: the menu opens.
 - **Stop scan** button: next line. **Continuous scanning** button: next value of that line.

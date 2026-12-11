@@ -383,18 +383,7 @@ int main(void)
 		else
 			l3 << '-';
 		l3 << " SS:" << stopScans.lazCount;
-		// Line 4: while waiting the settings in short, in turn with how to open the menu;
-		// otherwise decimation step and point count of the last saved LAZ (1 = every point kept)
-		const bool waiting = mode == "IDLE" || mode == "STOPPED" || mode == "WAIT_FOR_RESOURCES";
-		if(waiting && settingsMenu && mode != "WAIT_FOR_RESOURCES" && (tick / 2) % 2 == 1)
-			l4 << "BOTH BTNS: SETTINGS";
-		else if(waiting && !settingsSummary.empty())
-			l4 << settingsSummary;
-		else if(decimation > 0)
-			l4 << "DEC:" << decimation << " PTS:" << std::fixed << std::setprecision(2) << points / 1e6 << 'M';
-		else
-			l4 << "DEC:- PTS:-";
-		// Line 5: warnings, each for 2 s in turn with the cameras (file count/size in MB)
+		// Line 5: warnings and the cameras (file count/size in MB); several of them in turn, 2 s each
 		std::ostringstream cameras;
 		for(const auto* group : {&scan.cameras, &scan.leptons})
 			for(const auto& g : *group)
@@ -402,9 +391,24 @@ int main(void)
 		std::vector<std::string> line5Items;
 		for(const auto& warning : warnings)
 			line5Items.push_back("!" + warning);
-		if(!cameras.str().empty() || line5Items.empty())
+		if(!cameras.str().empty())
 			line5Items.push_back(cameras.str());
-		const std::string l5 = line5Items[(tick / 2) % line5Items.size()];
+		std::string l5 = line5Items.empty() ? std::string() : line5Items[(tick / 2) % line5Items.size()];
+		// Line 4: while waiting the settings in short, and how to open the menu: on line 5 when that line
+		// is free, otherwise in turn on line 4; else decimation step and point count of the last saved LAZ
+		const bool waiting = mode == "IDLE" || mode == "STOPPED" || mode == "WAIT_FOR_RESOURCES";
+		const bool menuHint = waiting && settingsMenu && mode != "WAIT_FOR_RESOURCES";
+		const bool hintOnLine5 = menuHint && line5Items.empty();
+		if(hintOnLine5)
+			l5 = "BOTH BTNS: SETTINGS";
+		if(menuHint && !hintOnLine5 && (tick / 2) % 2 == 1)
+			l4 << "BOTH BTNS: SETTINGS";
+		else if(waiting && !settingsSummary.empty())
+			l4 << settingsSummary;
+		else if(decimation > 0)
+			l4 << "DEC:" << decimation << " PTS:" << std::fixed << std::setprecision(2) << points / 1e6 << 'M';
+		else
+			l4 << "DEC:- PTS:-";
 
 		const std::string lines[] = {l1.str(), l2.str(), l3.str(), l4.str(), l5};
 		u8g2.clearBuffer();
