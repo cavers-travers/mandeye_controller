@@ -26,7 +26,8 @@ using namespace Pistache;
 namespace global
 {
 mandeye::LibCameraWrapper cam;
-cv::Mat lastPhoto;
+cv::Mat lastPhoto; // empty for an MJPEG camera, which fills lastJpeg instead
+std::vector<uchar> lastJpeg;
 nlohmann::json photoMetadata;
 std::mutex photoMutex;
 nlohmann::json loadedUSBConfig;
@@ -45,6 +46,25 @@ std::string getContinousScanTarget()
 {
 	std::lock_guard<std::mutex> lck(global::stateMutex);
 	return global::continousScanTarget;
+}
+
+//! Call with photoMutex held.
+bool hasPhoto()
+{
+	return !global::lastPhoto.empty() || !global::lastJpeg.empty();
+}
+
+//! The last frame, decoded if the camera sent it as JPEG.
+cv::Mat lastPhotoDecoded()
+{
+	std::vector<uchar> jpeg;
+	{
+		std::lock_guard<std::mutex> lck(global::photoMutex);
+		if(global::lastJpeg.empty())
+			return global::lastPhoto.clone();
+		jpeg = global::lastJpeg;
+	}
+	return cv::imdecode(jpeg, cv::IMREAD_COLOR);
 }
 
 } // namespace global
@@ -83,15 +103,15 @@ struct HelloHandler : public Http::Handler
 		setCors(writer);
 		if(request.resource() == "/photo")
 		{
-			std::lock_guard<std::mutex> lck(global::photoMutex);
-			if(global::lastPhoto.empty())
+			const cv::Mat photo = global::lastPhotoDecoded();
+			if(photo.empty())
 			{
 				writer.send(Http::Code::Not_Found, "No photo yet");
 				return;
 			}
 			cv::Mat img;
 			// scale down
-			cv::resize(global::lastPhoto, img, cv::Size(640, 480));
+			cv::resize(photo, img, cv::Size(640, 480));
 			std::vector<uchar> buf;
 			cv::imencode(".jpg", img, buf);
 			Http::Response response;
@@ -101,23 +121,29 @@ struct HelloHandler : public Http::Handler
 		if(request.resource() == "/photoMeta")
 		{
 			std::lock_guard<std::mutex> lck(global::photoMutex);
-			if(global::lastPhoto.empty())
+			if(!global::hasPhoto())
 			{
 				writer.send(Http::Code::Not_Found, "No photo yet");
+				return;
 			}
 			writer.send(Http::Code::Ok, global::photoMetadata.dump(4), MIME(Application, Json));
 			return;
 		}
 		else if(request.resource() == "/photoFull")
 		{
-			std::lock_guard<std::mutex> lck(global::photoMutex);
-			if(global::lastPhoto.empty())
-			{
-				writer.send(Http::Code::Not_Found, "No photo yet");
-				return;
-			}
 			std::vector<uchar> buf;
-			cv::imencode(".jpg", global::lastPhoto, buf);
+			{
+				std::lock_guard<std::mutex> lck(global::photoMutex);
+				if(!global::hasPhoto())
+				{
+					writer.send(Http::Code::Not_Found, "No photo yet");
+					return;
+				}
+				if(!global::lastJpeg.empty())
+					buf = global::lastJpeg; // full resolution as the camera sent it
+				else
+					cv::imencode(".jpg", global::lastPhoto, buf);
+			}
 			Http::Response response;
 			writer.send(Http::Code::Ok, std::string(buf.begin(), buf.end()));
 		}
@@ -199,6 +225,20 @@ void clientThread()
 		if(j.contains(mandeye::extras::keys::CONTINUOUS_SCAN_DIRECTORY))
 		{
 			global::continousScanTarget = j[mandeye::extras::keys::CONTINUOUS_SCAN_DIRECTORY].get<std::string>();
+		}
+		// CAMERA INTERVAL from MANDEYE_CONFIG.txt, raised by the controller while saving falls behind
+		if(j.contains(mandeye::extras::keys::CAMERA_INTERVAL_MS))
+		{
+			const auto rateMs = j[mandeye::extras::keys::CAMERA_INTERVAL_MS].get<uint32_t>();
+			static uint32_t lastRateMs = 0;
+			// Set every time: starting the camera reads rateMs from its config file again.
+			if(rateMs > 0)
+				global::cam.setRateMs(rateMs);
+			if(rateMs > 0 && rateMs != lastRateMs)
+			{
+				lastRateMs = rateMs;
+				std::cout << "Photo interval " << rateMs << " ms from the controller" << std::endl;
+			}
 		}
 	});
 }
@@ -290,10 +330,11 @@ int main(int argc, char** argv)
 
 	std::future<void> jpgSaveThread;
 
-	auto printFrame = [&](cv::Mat& img, uint64_t timestamp, nlohmann::json& metaDataDump) {
+	auto printFrame = [&](cv::Mat& img, std::vector<uchar>& jpeg, uint64_t timestamp, nlohmann::json& metaDataDump) {
 		{
 			std::unique_lock<std::mutex> lck(global::photoMutex);
 			global::lastPhoto = std::move(img);
+			global::lastJpeg = std::move(jpeg);
 			global::photoMetadata = std::move(metaDataDump);
 		}
 
@@ -314,42 +355,52 @@ int main(int argc, char** argv)
 				// mkdir -p
 				std::filesystem::create_directories(directory);
 
-				// delegate frame saving to std::future (separate thread).
-				jpgSaveThread = std::async(std::launch::async, [=]() {
-					try
-					{
-						const auto start = std::chrono::high_resolution_clock::now();
-						const auto filename = directory.string() + "/" + global::prefix + std::to_string(timestamp);
-						const auto filenameJpg = filename + ".jpg";
-						const auto filenameMeta = filename + ".meta.json";
-						// copy last photo
-						cv::Mat imgToSave;
-						{
-							std::lock_guard<std::mutex> lck(global::photoMutex);
-							imgToSave = global::lastPhoto.clone();
-						}
-						// create buffer in memory and write it
-						std::vector<uchar> buf;
-						cv::imencode(".jpg", imgToSave, buf);
-						std::ofstream file(filenameJpg, std::ios::binary);
-						file.write(reinterpret_cast<char*>(buf.data()), buf.size());
-						file.close();
-						const auto end = std::chrono::high_resolution_clock::now();
-						const auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
-						std::cout << "Wrote " << filenameJpg << " size :" << float(buf.size()) / (1024 * 1024) << " MB in " << duration.count()
-								  << "ms" << std::endl;
+				// Copy this frame and its metadata now, so the file name, image and metadata belong to the same frame.
+				std::vector<uchar> jpegToSave;
+				cv::Mat imgToSave;
+				nlohmann::json metaToSave;
+				{
+					std::lock_guard<std::mutex> lck(global::photoMutex);
+					jpegToSave = global::lastJpeg;
+					if(jpegToSave.empty())
+						imgToSave = global::lastPhoto.clone();
+					metaToSave = global::photoMetadata;
+				}
 
-						// save metadata
-						std::ofstream metadataFile(filenameMeta);
-						metadataFile << global::photoMetadata.dump(4);
-						metadataFile.close();
-						std::cout << "Wrote " << filenameMeta << std::endl;
-					}
-					catch(const std::exception& e)
-					{
-						std::cerr << "Failed to save photo: " << e.what() << std::endl;
-					}
-				});
+				// delegate frame saving to std::future (separate thread).
+				jpgSaveThread = std::async(
+					std::launch::async,
+					[directory, timestamp, buf = std::move(jpegToSave), img = std::move(imgToSave), meta = std::move(metaToSave)]() mutable {
+						try
+						{
+							const auto start = std::chrono::high_resolution_clock::now();
+							const auto filename = directory.string() + "/" + global::prefix + std::to_string(timestamp);
+							const auto filenameJpg = filename + ".jpg";
+							const auto filenameMeta = filename + ".meta.json";
+							// An MJPEG camera's frame is written as it came; other formats are encoded here.
+							if(buf.empty())
+								cv::imencode(".jpg", img, buf);
+							std::ofstream file(filenameJpg, std::ios::binary);
+							file.write(reinterpret_cast<char*>(buf.data()), buf.size());
+							file.close();
+							if(!file)
+								throw std::runtime_error("cannot write " + filenameJpg);
+							const auto end = std::chrono::high_resolution_clock::now();
+							const auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
+							std::cout << "Wrote " << filenameJpg << " size :" << float(buf.size()) / (1024 * 1024) << " MB in " << duration.count()
+									  << "ms" << std::endl;
+
+							// save metadata
+							std::ofstream metadataFile(filenameMeta);
+							metadataFile << meta.dump(4);
+							metadataFile.close();
+							std::cout << "Wrote " << filenameMeta << std::endl;
+						}
+						catch(const std::exception& e)
+						{
+							std::cerr << "Failed to save photo: " << e.what() << std::endl;
+						}
+					});
 			}
 		}
 	};

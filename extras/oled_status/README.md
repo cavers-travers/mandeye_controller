@@ -4,25 +4,29 @@ Displays live Mandeye scan status on a 128×64 SSD1306 OLED over hardware I2C.
 
 ## What it shows
 
-Subscribes to the ZeroMQ status socket and renders on each refresh:
+Subscribes to the ZeroMQ status socket and redraws once a second (the drive is not scanned more often, so it does not compete with lidar writes):
 
-| Line | Content |
-|------|---------|
-| 1 | Current mode + LAZ/CSV file counts |
-| 2–3 | Per `CAMERA_N` directory — file count and total MB |
-| 4–5 | Per `LEPTON_*` directory — file count and total MB (name trimmed) |
+| Line | Example | Content |
+|------|---------|---------|
+| 1 | `RECORDING` | Controller state in short form. Errors: `LIDAR INIT ERROR`, `USB DRIVE ERROR`. A stop scan shows its elapsed time. |
+| 2 | `T01.23.45 R12.34 512G` | `T` time of the current or last recording (hh.mm.ss), `R` time left on the drive (hh.mm), free space (`M`, `G`, `T`). During an error: its reason, e.g. `NO DRIVE`. |
+| 3 | `LAZ:1003 SS:2` | Number of the newest `lidarNNNN.laz` of this session; `SS` = saved stop scans |
+| 4 | `DEC:1 PTS:1.98M` | Decimation step and point count of the last saved LAZ (`DEC:1` = every point kept). While waiting: the settings in short, e.g. `10s DEC1 CAM0.5 L2` (file length, decimation, camera interval, lidar count), with `BOTH BTNS: SETTINGS` on line 5 when that line is free, otherwise in turn on line 4. |
+| 5 | `CAM_0:120/85M` | Per `CAMERA_*` and `LEPTON_*` directory: file count / total MB. Warnings such as `!LIDAR 1 DIRTY` take turns with it, 2 s each. While waiting with nothing to show here: `BOTH BTNS: SETTINGS`. |
 
-File groups are scanned from `continuousScanTarget` each display cycle:
-- `.laz` files in root → lidar (LAZ)
-- `.csv` files in root → IMU (CSV)
-- `CAMERA_N/` subdirectories → one row each (`CAM_N`)
-- `LEPTON_*/` subdirectories → one row each (`LEP_<first5>`)
+`R` is the free space above the controller's 100 MB reserve (below it the drive counts as full) divided by the average write rate of the recording, which includes lidars, cameras and stop scans. It appears 30 s into a recording, as `R--.--` before, and stays with the last rate between recordings. Above 99 hours it shows `R>99h`.
+
+The errors and warnings are listed in the [main README](../../README.md#errors-and-warnings).
+
+A line holds 21 characters; longer content is cut.
+
+The settings menu and the lidar count question are drawn by the controller and replace these lines while open; the display then follows the buttons at once. See [Recording settings](../../README.md#recording-settings-mandeye_configtxt).
 
 ## Hardware
 
-- Display: SSD1306 128×64 OLED, I2C address `0x3C`
+- Display: SSD1306 128×64 OLED, I2C address `0x3C` or `0x3D` (found at start)
 - Bus: I2C bus 1 (default Raspberry Pi hardware I2C)
-- Font: `u8g2_font_5x7_tr`
+- Font: `u8g2_font_6x10_tr`
 
 ### Wiring
 

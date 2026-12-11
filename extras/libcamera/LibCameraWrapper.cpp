@@ -1,4 +1,7 @@
 #include "LibCameraWrapper.h"
+#include "MjpegFrame.h"
+
+#include <algorithm>
 
 #include <bits/this_thread_sleep.h>
 using namespace libcamera;
@@ -260,6 +263,8 @@ void LibCameraWrapper::AdjustSystemClock()
 	m_monoOffset = uint64_t(realtime_ns) - uint64_t(monotonic_ns);
 }
 
+nlohmann::json reportValue(const libcamera::ControlValue& value, const libcamera::ControlType type);
+
 bool LibCameraWrapper::start(int camNo, nlohmann::json config, StreamRole role)
 {
 	AdjustSystemClock();
@@ -279,7 +284,7 @@ bool LibCameraWrapper::start(int camNo, nlohmann::json config, StreamRole role)
 	{
 		std::cout << camera->id() << std::endl;
 	}
-	if(camNo > cameras.size())
+	if(camNo >= static_cast<int>(cameras.size()))
 	{
 		std::cout << "Camera number " << camNo << " is out of range." << std::endl;
 		m_cm->stop();
@@ -348,6 +353,15 @@ bool LibCameraWrapper::start(int camNo, nlohmann::json config, StreamRole role)
 			{
 				continue;
 			}
+			// The saved config lists every control with its default. Setting a default changes nothing,
+			// and a USB camera refuses some of them (e.g. the exposure time while it sets the exposure
+			// itself), which stops the whole camera from starting. So only changed values are set.
+			const auto info =
+				std::find_if(m_controlsInfo.begin(), m_controlsInfo.end(), [&](const auto& control) { return control.first->name() == key; });
+			if(info != m_controlsInfo.end() && reportValue(info->second.def(), info->first->type()) == value)
+			{
+				continue;
+			}
 			try
 			{
 				if(value.is_null())
@@ -380,9 +394,21 @@ bool LibCameraWrapper::start(int camNo, nlohmann::json config, StreamRole role)
 	if(config.contains("rateMs"))
 	{
 		m_rateMs = config["rateMs"].get<uint32_t>();
-		std::cout << "Setting rate to " << m_rateMs << std::endl;
+		std::cout << "Setting rate to " << m_rateMs.load() << std::endl;
 	}
-	m_camera->start(&m_controlList);
+	int started = m_camera->start(&m_controlList);
+	if(started < 0 && !m_controlList.empty())
+	{
+		std::cerr << "Camera did not start with the controls from the config (error " << started
+				  << "); starting it with its own settings. Check the \"picamera\" values in the config." << std::endl;
+		m_controlList.clear();
+		started = m_camera->start(&m_controlList);
+	}
+	if(started < 0)
+	{
+		std::cerr << "Camera did not start (error " << started << ")" << std::endl;
+		return false;
+	}
 	return true;
 }
 
@@ -416,7 +442,7 @@ void LibCameraWrapper::requestComplete(Request* request)
 
 	const auto now = std::chrono::steady_clock::now();
 	const auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(now - m_FrameStart);
-	if(duration.count() > m_rateMs)
+	if(duration.count() > m_rateMs.load())
 	{
 		m_FrameStart = std::chrono::steady_clock::now();
 		nlohmann::json metadataDump;
@@ -437,16 +463,26 @@ void LibCameraWrapper::requestComplete(Request* request)
 			for(auto bufferPair : buffers)
 			{
 				libcamera::FrameBuffer* buffer = bufferPair.second;
-				libcamera::StreamConfiguration& streamConfig = m_config->at(0);
 				m_requestTimestamp = buffer->metadata().timestamp + m_monoOffset;
 				auto mem = Mmap(buffer);
-				std::vector<uchar> memv(mem[0].begin(), mem[0].end());
-				cv::Mat img = cv::imdecode(memv, cv::IMREAD_COLOR);
-
+				if(mem.empty())
+					continue;
+				// The camera already sends JPEG: pass it on as it is, without decoding and encoding it again.
+				size_t frameSize = mem[0].size();
+				const auto planes = buffer->metadata().planes();
+				if(!planes.empty() && planes[0].bytesused > 0 && planes[0].bytesused < frameSize)
+					frameSize = planes[0].bytesused;
+				std::vector<uchar> jpeg = completeMjpegFrame(mem[0].data(), frameSize);
+				if(jpeg.empty())
+				{
+					std::cerr << "[WARNING] Incomplete MJPEG frame - skipping it" << std::endl;
+					continue;
+				}
+				cv::Mat img; // not decoded here; the web preview decodes it when asked
 				if(m_callback)
 				{
-					m_callback(img, m_requestTimestamp, metadataDump);
-				};
+					m_callback(img, jpeg, m_requestTimestamp, metadataDump);
+				}
 			}
 		}
 		else if(m_config->at(0).pixelFormat == libcamera::formats::RGB888)
@@ -468,9 +504,10 @@ void LibCameraWrapper::requestComplete(Request* request)
 				{
 					memcpy(img.ptr(i), ptr, ls);
 				}
+				std::vector<uchar> noJpeg;
 				if(m_callback)
 				{
-					m_callback(img, m_requestTimestamp, metadataDump);
+					m_callback(img, noJpeg, m_requestTimestamp, metadataDump);
 				}
 			}
 		}
@@ -532,7 +569,7 @@ nlohmann::json LibCameraWrapper::getCameraConfig()
 		return config;
 	config["id"] = m_camera->id();
 	config["controls_info"] = {};
-	config["rateMs"] = m_rateMs;
+	config["rateMs"] = m_rateMs.load();
 	config["picamera"]["_Note1"] = "Here User can adjust setting of their camera!";
 	for(auto const& control : m_controlsInfo)
 	{

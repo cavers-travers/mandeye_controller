@@ -48,9 +48,13 @@ class Settings(unittest.TestCase):
         config['buttons']['continuous'] = {'gpio': 0, 'pull': 'up'}
         self.assertTrue(activate.uses_controller_gpio(config))
 
-    def test_controller_waits_for_the_escaped_recording_mount_at_boot(self):
-        expected = 'RequiresMountsFor="/mnt/My \\"USB\\" 100%%"\n'
-        self.assertIn(expected, activate.account_settings(activate.VENDOR, 'darek', '/mnt/My "USB" 100%'))
+    def test_controller_starts_without_the_drive_and_cameras_wait_for_it(self):
+        # The controller signals a missing drive itself; a mount requirement would keep it silent.
+        text = activate.account_settings(activate.VENDOR, 'darek', '/mnt/My "USB" 100%')
+        self.assertIn('Environment="MANDEYE_REPO=/mnt/My \\"USB\\" 100%%"\n', text)
+        self.assertNotIn('RequiresMountsFor', text)
+        camera = activate.account_settings('mandeye_picamera.service', 'darek', '/mnt/My "USB" 100%')
+        self.assertIn('RequiresMountsFor="/mnt/My \\"USB\\" 100%%"\n', camera)
 
     def test_picamera_reads_the_selected_recording_mount(self):
         for unit in ('mandeye_picamera.service', 'mandeye_picamera_ftp.service'):

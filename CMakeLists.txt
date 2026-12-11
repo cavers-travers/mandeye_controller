@@ -160,7 +160,8 @@ add_executable(control_program code/main.cpp code/gnss.cpp code/web_page.h
         ${LIDAR_SOURCES}
         ${LIDAR_SOURCES}
         code/gpios.cpp code/FileSystemClient.cpp code/save_laz.cpp code/save_data.cpp
-        code/utils/TimeStampReceiver.cpp code/publisher.cpp)
+        code/utils/TimeStampReceiver.cpp code/publisher.cpp
+        code/settings.cpp code/event_log.cpp)
 
 set(CMAKE_CXX_LINK_FLAGS "${CMAKE_CXX_LINK_FLAGS} -latomic " )
 
@@ -238,12 +239,11 @@ if(MANDEYE_STRICT_BUILD)
     endforeach()
 endif()
 
-install(PROGRAMS packing/mandeye-activate DESTINATION /usr/sbin)
+install(PROGRAMS packing/mandeye-activate packing/mandeye-setup DESTINATION /usr/sbin)
 install(PROGRAMS packing/vendor-selected packing/mandeye-storage DESTINATION /usr/lib/mandeye)
-install(PROGRAMS packing/mandeye-storage-generator DESTINATION /usr/lib/systemd/system-generators)
 install(FILES extras/picamera2/camera.py DESTINATION /opt/mandeye/extras/picamera2)
 install(FILES extras/picamera2/services/mandeye_picamera.service DESTINATION /usr/lib/systemd/system)
-install(FILES packing/services/10-mandeye-selection.conf packing/services/20-mandeye-storage.conf
+install(FILES packing/services/10-mandeye-selection.conf
         DESTINATION /usr/lib/systemd/system/mandeye_controller.service.d)
 install(DIRECTORY packing/examples/ DESTINATION /usr/share/mandeye/examples FILES_MATCHING PATTERN "*.json")
 install(FILES packing/helpers.sh DESTINATION /opt/mandeye/)

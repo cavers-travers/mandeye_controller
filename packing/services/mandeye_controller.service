@@ -6,6 +6,8 @@ Wants=network-online.target
 [Service]
 #Environment=MANDEYE_LIDAR_SDK=SICK
 #Environment=MANDEYE_DISABLE_BUZZER=0
+# Signal USB_IO_ERROR instead of recording onto the SD card when the drive is missing.
+Environment=MANDEYE_REQUIRE_SEPARATE_DRIVE=1
 
 User=pi
 ExecStartPre=/bin/sleep 35

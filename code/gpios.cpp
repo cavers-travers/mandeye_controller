@@ -31,9 +31,11 @@ GpioClient::GpioClient(const DeviceConfig& device, bool sim)
 	if(!sim && (!device.leds.empty() || !device.buttons.empty()))
 	{
 		std::cout << "Opening GPIO chip " << device.gpiochip << std::endl;
-		chip.reset(gpiod_chip_open(device.gpiochip.c_str()));
+		// Accepts a path, a gpiochipN name or a stable label such as pinctrl-rp1.
+		chip.reset(gpiod_chip_open_lookup(device.gpiochip.c_str()));
 		if(!chip)
-			throw std::runtime_error(device.gpiochip + ": " + std::strerror(errno));
+			throw std::runtime_error(device.gpiochip + ": GPIO chip not found (" + std::strerror(errno) +
+									 "); compare with the labels listed by gpiodetect");
 	}
 	auto lineError = [&](const std::string& role, int gpio) {
 		return std::runtime_error(device.gpiochip + " GPIO " + std::to_string(gpio) + " (" + role + "): " + std::strerror(errno));
@@ -100,6 +102,8 @@ GpioClient::GpioClient(const DeviceConfig& device, bool sim)
 					}
 					else
 					{
+						if(buttonData.m_pressed)
+							callbacks = buttonData.m_releaseCallbacks;
 						buttonData.m_pressed = false;
 						buttonData.m_pressedTime = 0;
 					}
@@ -191,6 +195,15 @@ void GpioClient::addButtonCallback(hardware::BUTTON btn, const std::string& call
 
 	if(it != m_buttons.end())
 		it->second.m_callbacks[callbackName] = callback;
+}
+
+void GpioClient::addButtonReleaseCallback(hardware::BUTTON btn, const std::string& callbackName, const std::function<void()>& callback)
+{
+	std::lock_guard<std::mutex> lck{m_lock};
+	auto it = m_buttons.find(btn);
+
+	if(it != m_buttons.end())
+		it->second.m_releaseCallbacks[callbackName] = callback;
 }
 
 void GpioClient::beep(const std::vector<int>& durations)

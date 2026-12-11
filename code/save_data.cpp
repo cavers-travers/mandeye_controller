@@ -44,7 +44,7 @@ LazStats saveScanData(const ScanChunk& data,
 
 	const auto start = std::chrono::steady_clock::now();
 	const auto lidar = file("lidar", ".laz");
-	auto stats = saveLaz(lidar.string(), data.points);
+	auto stats = saveLaz(lidar.string(), data.points, data.stationary ? 1 : data.decimation);
 	if(!stats)
 		throw std::runtime_error(lidar.string() + ": could not write LAZ");
 	syncDirectory();

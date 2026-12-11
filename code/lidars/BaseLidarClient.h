@@ -1,9 +1,13 @@
 #pragma once
 #include "utils/TimeStampProvider.h"
 #include <deque>
+#include <map>
 #include <memory>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <stdint.h>
+#include <string>
+#include <vector>
 namespace mandeye
 {
 struct LidarPoint
@@ -90,6 +94,32 @@ public:
 	virtual bool isDataFlowing() const
 	{
 		return true;
+	}
+
+	//! Point cloud packets received since start, per lidar id; empty if the client does not count them.
+	//! A lidar sends packets at a fixed rate whatever it sees, so a falling rate means lost data.
+	virtual std::map<uint16_t, uint64_t> getPacketCounters() const
+	{
+		return {};
+	}
+
+	//! With two or more lidars sending data: the largest difference between their clocks, in seconds.
+	//! Synchronized lidars (PPS, PTP) differ by milliseconds; otherwise each counts from its own power-on.
+	virtual std::optional<double> getClockSpread() const
+	{
+		return std::nullopt;
+	}
+
+	//! Problems the lidars report about themselves, e.g. "LIDAR 1 DIRTY". Recording goes on.
+	virtual std::vector<std::string> getHealthWarnings() const
+	{
+		return {};
+	}
+
+	//! Lidars found on the network; nullopt if the client cannot tell, and then the count is not checked.
+	virtual std::optional<int> detectedLidarCount() const
+	{
+		return std::nullopt;
 	}
 };
 

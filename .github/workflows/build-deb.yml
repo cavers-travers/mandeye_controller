@@ -50,6 +50,7 @@ jobs:
           node --test .github/tests/*.test.cjs
           python3 tests/package/test-storage.py
           python3 tests/package/test-activation.py
+          python3 tests/package/test-setup.py
 
       # Fixed historical migration fixture. The field package itself always
       # builds from this repository's checkout and event revision.
