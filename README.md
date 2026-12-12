@@ -327,7 +327,7 @@ A line is `NAME [unit]: value`; lines starting with `#` are comments. A decimal 
 
 #### Settings menu on the OLED
 
-When an OLED display answers on I2C (address 0x3C or 0x3D) and the scanner is `IDLE`, line 4 of the display shows the settings summary (e.g. `10s DEC1 CAM0.5 L2`) and line 5 `BOTH BTNS: SETTINGS`. When line 5 is taken by warnings or camera counts, line 4 shows the two in turn, 2 s each. Without a display both buttons do nothing, so nobody can enter a menu they cannot see.
+When an OLED display answers on I2C (address 0x3C or 0x3D) and the scanner is `IDLE`, line 4 of the display shows the settings summary (e.g. `10s DEC1 CAM0.5 L2`) and line 5 `BOTH BTNS: SETTINGS`. When line 5 is taken by warnings or camera counts, line 4 shows the two in turn, 3 s each. Without a display both buttons do nothing, so nobody can enter a menu they cannot see.
 
 - Hold one button and press the other, then release both: the menu opens.
 - **Stop scan** button: next line. **Continuous scanning** button: next value of that line.
@@ -354,7 +354,7 @@ Each file is saved while the next one is being recorded. If saving a file takes 
 | | Display | Buzzer and LEDs | LOG.txt |
 |---|---|---|---|
 | Error: the scanner cannot record | Line 1 `LIDAR INIT ERROR` or `USB DRIVE ERROR`, line 2 the reason; two errors in turn, 3 s each, marked `1/2` and `2/2` | Buzzer and LEDs 1 s on, 1 s off, continuously | `ERROR` line, `CLEARED` when it is over |
-| Warning: recording goes on | Line 5 `!` and the warning; several warnings in turn, 2 s each, with the cameras | Every 30 s one 1 s beep per warning, 1 s apart (two warnings: two beeps) | `WARNING` line for each, `CLEARED` when it is over |
+| Warning: recording goes on | Line 5 `!` and the warning; several warnings in turn, 3 s each, with the cameras | Every 30 s one 1 s beep per warning, 1 s apart (two warnings: two beeps) | `WARNING` line for each, `CLEARED` when it is over |
 | Accepted on the display | Line 5 `!` and the warning | Silent | `LIDARS` line |
 
 An error comes first: while there is one, its continuous signal replaces the warning beeps, and the warnings still show on the display. When there are two errors at once (for example no drive and no lidar), the display shows them in turn, 3 s each, with `1/2` and `2/2` at the end of line 1, and `LOG.txt` names both. The scanner deals with error 1/2 first: after you remove its cause, the other one remains.

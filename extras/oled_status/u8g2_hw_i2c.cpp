@@ -244,7 +244,6 @@ int main(void)
 	int64_t recordingSeconds = 0; // stays on the panel after the recording ends
 	double freeAtStart = -1;
 	double bytesPerSecond = 0; // write rate of the current or last recording, 0 = unknown
-	uint64_t tick = 0;
 	// Waits a second, or less when the menu opens, closes or changes, so it follows the buttons at once.
 	auto waitForChange = [](const std::vector<std::string>& shown) {
 		for(int i = 0; i < 10; ++i)
@@ -256,7 +255,7 @@ int main(void)
 		}
 	};
 
-	for(;; ++tick)
+	for(;;)
 	{
 		std::string mode, continuousPath, stopScanPath, errorReason, nextErrorReason, settingsSummary;
 		std::vector<std::string> warnings, screen;
@@ -296,6 +295,9 @@ int main(void)
 		}
 
 		const auto now = Clock::now();
+		// Texts that share a line are shown in turn, each for kTurnSeconds.
+		constexpr int64_t kTurnSeconds = 3;
+		const int64_t turn = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count() / kTurnSeconds;
 		if(mode != lastMode)
 		{
 			lastMode = mode;
@@ -334,11 +336,11 @@ int main(void)
 
 		std::ostringstream l1, l2, l3, l4;
 		// Line 1: state; the stop scan shows how long it has been recording
-		// Two errors at once: each in turn for 3 s, numbered 1/2 and 2/2; the first is the one the scanner acts on.
+		// Two errors at once: each in turn, numbered 1/2 and 2/2; the first is the one the scanner acts on.
 		std::string shownMode = mode, shownReason = errorReason;
 		if(isError(mode) && !nextErrorReason.empty())
 		{
-			const bool second = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count() / 3 % 2 == 1;
+			const bool second = turn % 2 == 1;
 			if(second)
 			{
 				shownMode = mode == "USB_IO_ERROR" ? "LIDAR_ERROR" : "USB_IO_ERROR";
@@ -383,7 +385,7 @@ int main(void)
 		else
 			l3 << '-';
 		l3 << " SS:" << stopScans.lazCount;
-		// Line 5: warnings and the cameras (file count/size in MB); several of them in turn, 2 s each
+		// Line 5: warnings and the cameras (file count/size in MB); several of them in turn
 		std::ostringstream cameras;
 		for(const auto* group : {&scan.cameras, &scan.leptons})
 			for(const auto& g : *group)
@@ -393,7 +395,7 @@ int main(void)
 			line5Items.push_back("!" + warning);
 		if(!cameras.str().empty())
 			line5Items.push_back(cameras.str());
-		std::string l5 = line5Items.empty() ? std::string() : line5Items[(tick / 2) % line5Items.size()];
+		std::string l5 = line5Items.empty() ? std::string() : line5Items[static_cast<size_t>(turn) % line5Items.size()];
 		// Line 4: while waiting the settings in short, and how to open the menu: on line 5 when that line
 		// is free, otherwise in turn on line 4; else decimation step and point count of the last saved LAZ
 		const bool waiting = mode == "IDLE" || mode == "STOPPED" || mode == "WAIT_FOR_RESOURCES";
@@ -401,7 +403,7 @@ int main(void)
 		const bool hintOnLine5 = menuHint && line5Items.empty();
 		if(hintOnLine5)
 			l5 = "BOTH BTNS: SETTINGS";
-		if(menuHint && !hintOnLine5 && (tick / 2) % 2 == 1)
+		if(menuHint && !hintOnLine5 && turn % 2 == 1)
 			l4 << "BOTH BTNS: SETTINGS";
 		else if(waiting && !settingsSummary.empty())
 			l4 << settingsSummary;
