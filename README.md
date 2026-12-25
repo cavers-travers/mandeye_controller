@@ -168,7 +168,9 @@ The setup uses this wiring. Pin numbers are the physical pins of the 40-pin head
 | Continuous scanning button, to GND | pin 31 (GPIO 6) | pin 31 (GPIO 6) |
 | Lidar time sync (fake PPS): pulse | pin 11 (GPIO 17) | not used |
 | Lidar time sync (fake PPS): time text (UART1 TX) | pin 27 (GPIO 0) | not used |
-| OLED display (SSD1306, I2C) | SDA pin 3, SCL pin 5, 3.3 V pin 1, GND pin 6 | the same |
+| OLED display (SSD1306 or SSD1309, I2C) | SDA pin 3, SCL pin 5, 3.3 V pin 1, GND pin 6 | the same |
+
+The display is a 128×64 OLED with an I2C connection. An SSD1306 display and a 1.54" display with the SSD1309 controller have been tested; both work with the same wiring and need no settings.
 
 On the Raspberry Pi 4 example, the continuous scanning button ends a recording after **three** presses; on the Pi 5 after one (`stop_presses` in `/etc/mandeye/device.json`).
 

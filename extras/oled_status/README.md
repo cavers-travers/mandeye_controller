@@ -1,6 +1,6 @@
 # OLED Status Display
 
-Displays live Mandeye scan status on a 128×64 SSD1306 OLED over hardware I2C.
+Displays live Mandeye scan status on a 128×64 SSD1306 or SSD1309 OLED over hardware I2C.
 
 ## What it shows
 
@@ -24,7 +24,7 @@ The settings menu and the lidar count question are drawn by the controller and r
 
 ## Hardware
 
-- Display: SSD1306 128×64 OLED, I2C address `0x3C` or `0x3D` (found at start)
+- Display: SSD1306 128×64 OLED, or a 1.54" 128×64 OLED with the SSD1309 controller (tested, works with the same program), I2C address `0x3C` or `0x3D` (found at start)
 - Bus: I2C bus 1 (default Raspberry Pi hardware I2C)
 - Font: `u8g2_font_6x10_tr`
 

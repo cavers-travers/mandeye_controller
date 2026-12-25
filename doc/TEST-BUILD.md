@@ -12,7 +12,7 @@ Checks for a new package on a real scanner. This version adds to the ARM64 field
 
 See [Recording settings](../README.md#recording-settings-mandeye_configtxt), [How the scanner tells you about a problem](../README.md#how-the-scanner-tells-you-about-a-problem) and [Errors and warnings](../README.md#errors-and-warnings).
 
-Tested on: Raspberry Pi 5 (8 GB), Raspberry Pi OS Bookworm 64-bit, two Livox Mid-360 through a switch, fake PPS, SSD1306 OLED, Arducam USB camera. Recommended: Raspberry Pi 5 with at least 4 GB of RAM. Other boards have not been tested.
+Tested on: Raspberry Pi 5 (8 GB), Raspberry Pi OS Bookworm 64-bit, two Livox Mid-360 through a switch, fake PPS, SSD1306 OLED and 1.54" SSD1309 OLED, Arducam USB camera. Recommended: Raspberry Pi 5 with at least 4 GB of RAM. Other boards have not been tested.
 
 ## 1. Install
 
