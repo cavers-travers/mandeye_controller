@@ -1,6 +1,8 @@
 # Mandeye controller
 
-Mandeye is an open-hardware handheld scanner for [HDMapping](https://github.com/MapsHD/HDMapping). One Debian package runs on Raspberry Pi 4, Pi 5, Pro CM4 Bookworm and CM5 Direct. Each scanner keeps its own wiring in `/etc/mandeye/device.json`.
+Mandeye is an open-hardware handheld scanner for [HDMapping](https://github.com/MapsHD/HDMapping). Each scanner keeps its own wiring in `/etc/mandeye/device.json`.
+
+**Recommended hardware: Raspberry Pi 5 with at least 4 GB of RAM.** This version has been tested only on a Raspberry Pi 5 (the 8 GB model). The package also contains wiring examples for Raspberry Pi 4, Pro CM4 Bookworm and CM5 Direct, but it has not been tested on them.
 
 - [I am installing on a Raspberry Pi 4 or 5 (step by step, no Linux experience needed)](#install-on-a-raspberry-pi-4-or-5-step-by-step)
 - [I am installing on another board or with custom wiring](#manual-installation-other-boards-and-custom-wiring)
@@ -13,7 +15,7 @@ This guide needs no Linux experience. Do the steps in order and copy each comman
 
 **You need:**
 
-- the scanner: Raspberry Pi 4 or 5 wired as in [Standard wiring](#standard-wiring), lidar(s) connected to the Pi's Ethernet socket (directly or through a switch), power for the Pi and the lidars,
+- the scanner: Raspberry Pi 5 with at least 4 GB of RAM (recommended; a Raspberry Pi 4 is supported by the setup but not tested) wired as in [Standard wiring](#standard-wiring), lidar(s) connected to the Pi's Ethernet socket (directly or through a switch), power for the Pi and the lidars,
 - a microSD card of at least 16 GB (everything on it will be erased),
 - a USB drive for the recordings, formatted as **exFAT** or **FAT32** (on Windows: right-click the drive → Properties → File system),
 - a monitor, keyboard and mouse for the Pi,
@@ -53,7 +55,7 @@ This guide needs no Linux experience. Do the steps in order and copy each comman
 ### Step 3. Download the package (on the Pi)
 
 1. Open the web browser on the Pi (the globe icon in the top bar).
-2. Open the page with the package you were given: a release page, or the package comment of a pull request. Click the file whose name begins with `mandeye-multisensor` and ends with `.deb`. The browser saves it in the **Downloads** folder. If the browser asks whether to keep the file, choose **Keep**.
+2. Open <https://github.com/cavers-travers/mandeye_controller/releases/latest> (or the page with the package you were given). Click the file whose name begins with `mandeye-multisensor` and ends with `.deb`. The browser saves it in the **Downloads** folder. If the browser asks whether to keep the file, choose **Keep**.
 3. Keep that page open: you need the **SHA-256** shown next to the file in the next point.
 4. Open the **Terminal**: the black icon with `>_` in the top bar, or press **Ctrl + Alt + T**. Paste this command:
 
@@ -419,4 +421,4 @@ source /opt/mandeye/helpers.sh
 
 For a custom unit use `systemctl status "$unit"` and `journalctl -u "$unit" -b`. To test wiring, finish the scan and stop the controller and any other process holding the lines. Run `/opt/mandeye/led_demo` and `/opt/mandeye/button_demo` **one at a time** as the service account. Exit each demo before starting another or resuming services.
 
-[PTP, PPS, cameras and optional services](doc/accessories.md) · [Developer build](doc/build.md) · [Bill of materials](doc/BIM.md) · [Wiring](doc/wiring/wiring.md) · [Assembly 3MF](3mf/ScannerAssembly.3mf) · [Livox cap 3MF](3mf/LivoxCap.3mf) · [Onshape design](https://cad.onshape.com/documents/a6c6019ccb399ad39d830fad/w/0440af658555626c8fea1136/e/e1bf637894052d9247ac984d) · [Assembly video](https://youtu.be/BXBbuSJMFEo)
+[PTP, PPS, cameras and optional services](doc/accessories.md) · [Developer build](doc/build.md) · [Bill of materials](doc/BIM.md) · [Wiring](doc/wiring/wiring.md) · [Assembly video](https://youtu.be/BXBbuSJMFEo)

@@ -1,6 +1,6 @@
-# Test build: install and check
+# Test checklist
 
-This branch (`testy/wersja-pl-1`) is a test build for one scanner, not a release. It adds to the ARM64 field package:
+Checks for a new package on a real scanner. This version adds to the ARM64 field package:
 
 - recording settings in `MANDEYE_CONFIG.txt` on the USB drive and a settings menu on the OLED,
 - `LOG.txt` on the USB drive,
@@ -12,11 +12,11 @@ This branch (`testy/wersja-pl-1`) is a test build for one scanner, not a release
 
 See [Recording settings](../README.md#recording-settings-mandeye_configtxt), [How the scanner tells you about a problem](../README.md#how-the-scanner-tells-you-about-a-problem) and [Errors and warnings](../README.md#errors-and-warnings).
 
-Tested on: Raspberry Pi 5 (8 GB), Raspberry Pi OS Bookworm 64-bit, two Livox Mid-360 through a switch, fake PPS, SSD1306 OLED, Arducam USB camera. It should also run on a Raspberry Pi 4 and a Raspberry Pi 5 with 4 GB.
+Tested on: Raspberry Pi 5 (8 GB), Raspberry Pi OS Bookworm 64-bit, two Livox Mid-360 through a switch, fake PPS, SSD1306 OLED, Arducam USB camera. Recommended: Raspberry Pi 5 with at least 4 GB of RAM. Other boards have not been tested.
 
 ## 1. Install
 
-Follow [Install on a Raspberry Pi 4 or 5, step by step](../README.md#install-on-a-raspberry-pi-4-or-5-step-by-step) from step 1. In step 3, open the pre-release **test-pl-1**: <https://github.com/cavers-travers/mandeye_controller/releases/tag/test-pl-1>. The SHA-256 of its `.deb` is on that page.
+Follow [Install on a Raspberry Pi 4 or 5, step by step](../README.md#install-on-a-raspberry-pi-4-or-5-step-by-step) from step 1. The package is on the [latest release page](https://github.com/cavers-travers/mandeye_controller/releases/latest). The SHA-256 of its `.deb` is on that page.
 
 A scanner that already runs an earlier package: use [Update to a newer package](../README.md#update-to-a-newer-package) instead.
 
