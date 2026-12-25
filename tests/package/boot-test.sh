@@ -74,8 +74,9 @@ printf 'label: dos\nstart=2048,size=%d,type=83\nstart=%d,size=%d,type=83\n' \
     "$((root_mib * 2048))" "$((second_start * 2048))" "$((second_mib * 2048))" | sfdisk system.img
 mkfs.ext4 -q -F -b 4096 -E offset=1048576 -d /guest system.img "$((root_mib * 256))"
 mkfs.ext4 -q -F -b 4096 -E offset="$((second_start * 1048576))" system.img "$((second_mib * 256))"
+# Above the controller's 100 MB free space reserve, below which a drive counts as full.
 for name in recorder replacement; do
-    truncate -s 96M "$name.img"
+    truncate -s 256M "$name.img"
     mkfs.ext4 -q -F "$name.img"
 done
 IMAGES

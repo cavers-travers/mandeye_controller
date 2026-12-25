@@ -42,6 +42,17 @@ void Publisher::worker()
 			data["stopScanDirectory"] = m_stopScanDirectory;
 			data["continousScanDirectory"] = m_continousScanDirectory;
 			data["mode"] = m_mode;
+			data["decimation"] = m_lastDecimationStep;
+			data["points"] = m_lastPointsCount;
+			data["errorReason"] = m_errorReason;
+			data["nextErrorReason"] = m_nextErrorReason;
+			data["warnings"] = m_warnings;
+			data["minFreeMb"] = m_minFreeMb;
+			data["screen"] = m_screen;
+			data["settings"] = m_settingsSummary;
+			data["settingsMenu"] = m_menuAvailable;
+			if(m_cameraIntervalMs > 0)
+				data["cameraIntervalMs"] = m_cameraIntervalMs;
 			m_lastTime = time;
 		}
 		else
@@ -50,6 +61,8 @@ void Publisher::worker()
 			std::unique_lock<std::mutex> lock(m_mutex);
 			data["time"] = static_cast<uint64_t>(time * 1e9);
 			data["dur"] = static_cast<uint64_t>(elapsed * 1e9);
+			// The menu follows the buttons, so it goes out with every report.
+			data["screen"] = m_screen;
 		}
 		publish(data);
 		std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -66,6 +79,48 @@ void Publisher::SetMode(const std::string& mode)
 {
 	std::unique_lock<std::mutex> lock(m_mutex);
 	m_mode = mode;
+}
+void Publisher::SetLastLaz(int decimationStep, uint64_t pointsCount)
+{
+	std::unique_lock<std::mutex> lock(m_mutex);
+	m_lastDecimationStep = decimationStep;
+	m_lastPointsCount = pointsCount;
+}
+void Publisher::SetErrorReason(const std::string& reason)
+{
+	std::unique_lock<std::mutex> lock(m_mutex);
+	m_errorReason = reason;
+}
+void Publisher::SetNextErrorReason(const std::string& reason)
+{
+	std::unique_lock<std::mutex> lock(m_mutex);
+	m_nextErrorReason = reason;
+}
+void Publisher::SetWarnings(const std::vector<std::string>& warnings)
+{
+	std::unique_lock<std::mutex> lock(m_mutex);
+	m_warnings = warnings;
+}
+void Publisher::SetMinFreeMb(float minFreeMb)
+{
+	std::unique_lock<std::mutex> lock(m_mutex);
+	m_minFreeMb = minFreeMb;
+}
+void Publisher::SetScreen(const std::vector<std::string>& lines)
+{
+	std::unique_lock<std::mutex> lock(m_mutex);
+	m_screen = lines;
+}
+void Publisher::SetSettingsInfo(const std::string& summary, bool menuAvailable)
+{
+	std::unique_lock<std::mutex> lock(m_mutex);
+	m_settingsSummary = summary;
+	m_menuAvailable = menuAvailable;
+}
+void Publisher::SetCameraIntervalMs(int intervalMs)
+{
+	std::unique_lock<std::mutex> lock(m_mutex);
+	m_cameraIntervalMs = intervalMs;
 }
 
 } // namespace mandeye

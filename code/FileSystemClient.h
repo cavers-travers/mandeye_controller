@@ -30,6 +30,11 @@ public:
 	//! Get is writable
 	bool GetIsWritable();
 
+	//! The repository is a writable directory on its own filesystem, not a bare mount point on the system disk.
+	//! Without the recording drive /media/usb is an empty directory on the SD card; writing there would fill it.
+	//! shortReason, if given, gets "NO DRIVE" or "READ ONLY" for the OLED.
+	bool IsRecordingDriveReady(std::string& reason, std::string* shortReason = nullptr);
+
 	std::vector<std::string> GetDirectories();
 
 	bool CreateDirectoryForContinousScanning(std::string&, const int&);
@@ -39,6 +44,12 @@ public:
 	double BenchmarkWriteSpeed(const std::string& filename, size_t fileSizeMB);
 
 	nlohmann::json GetConfig();
+
+	//! Directory of the recording drive, e.g. /media/usb/
+	const std::string& GetRepository() const
+	{
+		return m_repository;
+	}
 
 private:
 	int32_t m_nextId{0};

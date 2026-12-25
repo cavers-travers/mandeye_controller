@@ -30,6 +30,7 @@ class GpioClient
 		GPIO::GPIO_PULL m_pullMode; //! pull up or down
 		bool m_pressed{false}; //! is button pressed
 		Callbacks m_callbacks; //! callbacks to call when button is pressed
+		Callbacks m_releaseCallbacks; //! callbacks to call when a debounced press ends
 		static constexpr int DEBOUNCE_TIME = 2; //! debounce time in cycles
 
 		static bool GetButtonState(const ButtonData& button);
@@ -63,6 +64,9 @@ public:
 
 	//! addcalback
 	void addButtonCallback(hardware::BUTTON btn, const std::string& callbackName, const std::function<void()>& callback);
+
+	//! add a callback called when a press that reached the debounce time ends
+	void addButtonReleaseCallback(hardware::BUTTON btn, const std::string& callbackName, const std::function<void()>& callback);
 
 	//! allow to beep the buzzer with a given duration
 	void beep(const std::vector<int>& durations);

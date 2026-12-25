@@ -16,5 +16,6 @@ struct LazStats
 	nlohmann::json produceStatus() const;
 };
 
-std::optional<LazStats> saveLaz(const std::string& filename, LidarPointsBufferPtr buffer);
+// Writes every decimationStep-th point; 1 keeps every point. There is no other thinning.
+std::optional<LazStats> saveLaz(const std::string& filename, LidarPointsBufferPtr buffer, int decimationStep = 1);
 } // namespace mandeye

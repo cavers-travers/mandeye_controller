@@ -57,6 +57,16 @@ struct Field
 		return result;
 	}
 
+	// Kernels renumber /dev/gpiochipN between releases (the Pi 5 header has been 4, 0 and 15),
+	// so a stable chip label such as "pinctrl-rp1" is accepted as well as a device path.
+	std::string gpioChip() const
+	{
+		auto result = string();
+		if(result.front() != '/' && result.find_first_of(" \t\r\n/") != std::string::npos)
+			error("expected a /dev/gpiochipN path or a GPIO chip label such as pinctrl-rp1 (see gpiodetect)");
+		return result;
+	}
+
 	int integer() const
 	{
 		if(!value.is_number_integer() || value < 0 || value > std::numeric_limits<int>::max())
@@ -96,7 +106,7 @@ DeviceConfig parseDevice(nlohmann::json document, const std::string& path)
 	const Field root{result.document, ""};
 	root.object({"name", "gpiochip", "leds", "buttons", "gnss", "fake_pps", "slave_pps", "operation"});
 	result.name = root.member("name").string();
-	result.gpiochip = root.member("gpiochip").devicePath();
+	result.gpiochip = root.member("gpiochip").gpioChip();
 
 	std::map<int, std::string> usedPins;
 	auto gpio = [&](const Field& field) {

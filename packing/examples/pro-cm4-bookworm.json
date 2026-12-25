@@ -1,6 +1,6 @@
 {
   "name": "pro-cm4-bookworm",
-  "gpiochip": "/dev/gpiochip0",
+  "gpiochip": "pinctrl-bcm2711",
   "leds": {
     "stationary": 20,
     "write": 16,

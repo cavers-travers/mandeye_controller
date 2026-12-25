@@ -1,6 +1,6 @@
 {
   "name": "rpi4",
-  "gpiochip": "/dev/gpiochip0",
+  "gpiochip": "pinctrl-bcm2711",
   "leds": {
     "stationary": 26,
     "write": 19,

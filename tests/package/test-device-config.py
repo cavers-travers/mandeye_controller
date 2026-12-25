@@ -57,6 +57,17 @@ def check_optional_gpio(device, path):
         config[field]["stationary"] = None
 
 
+def check_gpiochip(device, path):
+    # A chip label survives kernel renumbering of /dev/gpiochipN; a device path still works.
+    cmd = [PROGRAMS[0], "--validate-config", path]
+    for chip in ("pinctrl-rp1", "pinctrl-bcm2711", "/dev/gpiochip0"):
+        config = device | {"gpiochip": chip}
+        path.write_text(json.dumps(config))
+        assert run(cmd) == config
+    path.write_text(json.dumps(device | {"gpiochip": "pinctrl rp1"}))
+    run(cmd, error="/gpiochip: expected a /dev/gpiochipN path or a GPIO chip label")
+
+
 def check_slave_pps(device, path):
     cmd = [SLAVE, "--validate-config", path]
     path.write_text(json.dumps(device))
@@ -91,5 +102,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "device.json"
         check_optional_gpio(device, path)
+        check_gpiochip(device, path)
         check_slave_pps(device, path)
     print("All five consumers rejected an invalid device before I/O; SlavePPS overrides passed.")

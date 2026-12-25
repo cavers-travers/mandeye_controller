@@ -21,7 +21,9 @@ const std::unordered_map<libcamera::ControlType, std::string> LibCameraControlTy
 	{libcamera::ControlType::ControlTypeString, "ControlTypeString"},
 	{libcamera::ControlType::ControlTypeRectangle, "ControlTypeRectangle"},
 	{libcamera::ControlType::ControlTypeSize, "ControlTypeSize"}};
-using CaptureCallback = void(cv::Mat& img, uint64_t timestamp, nlohmann::json& metaDataDump);
+//! For an MJPEG camera img is empty and jpeg holds the frame as the camera sent it;
+//! for other formats img holds the frame and jpeg is empty.
+using CaptureCallback = void(cv::Mat& img, std::vector<uchar>& jpeg, uint64_t timestamp, nlohmann::json& metaDataDump);
 class LibCameraWrapper
 {
 private:
@@ -47,7 +49,8 @@ private:
 
 	//! Adjust the system clock offset based on monotonic clock to @m_monoOffset
 	void AdjustSystemClock();
-	uint32_t m_rateMs = 500;
+	std::atomic<bool> m_frameNow{false}; //!< pass on the next frame without waiting for m_rateMs
+	std::atomic<uint32_t> m_rateMs{500}; //!< set by the camera thread's config or by the controller
 	std::thread m_captureThread;
 
 public:
@@ -61,6 +64,16 @@ public:
 		m_callback = std::move(cb);
 	}
 	nlohmann::json getCameraConfig();
+	//! Time between saved frames; the controller sends it from MANDEYE_CONFIG.txt.
+	void setRateMs(uint32_t rateMs)
+	{
+		m_rateMs = rateMs;
+	}
+	//! The callback gets the next complete frame at once, whatever the time between saved frames is.
+	void requestFrameNow()
+	{
+		m_frameNow = true;
+	}
 	libcamera::ControlList& getControlList()
 	{
 		return m_controlList;

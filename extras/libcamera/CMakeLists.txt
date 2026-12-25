@@ -17,7 +17,7 @@ pkg_check_modules(Pistache REQUIRED IMPORTED_TARGET libpistache)
 
 pkg_check_modules(ZMQ REQUIRED libzmq)
 
-add_executable(mandeye_libcamera main.cpp LibCameraWrapper.cpp LibCameraWrapper.h)
+add_executable(mandeye_libcamera main.cpp LibCameraWrapper.cpp LibCameraWrapper.h MjpegFrame.cpp MjpegFrame.h)
 target_link_libraries(mandeye_libcamera PkgConfig::Pistache ${LIBCAMERA_LIBRARIES} ${OpenCV_LIBS} mandeye_extra_utils)
 
 install(TARGETS mandeye_libcamera

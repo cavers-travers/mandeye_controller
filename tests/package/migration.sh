@@ -231,8 +231,10 @@ PYTHON
     umount /media/usb
     mkdir -p "$env_repo"
     chown mandeye:mandeye "$env_repo"
+    # The controller starts without the drive and signals USB_IO_ERROR itself.
     systemctl start "$vendor"
-    assert_state "$vendor" ActiveState inactive
+    assert_state "$vendor" ActiveState active
+    systemctl stop "$vendor"
     mount /dev/vdc /media/usb
     install -d -o mandeye -g mandeye "$env_repo"
     readback "$vendor"
@@ -346,8 +348,10 @@ assert json.loads(Path('/tmp/slave-effective').read_text()) == dict(uart='/dev/t
 PY
 mkdir -p /media/usb
 chown mandeye:mandeye /media/usb
+# The controller starts without the drive and signals USB_IO_ERROR itself.
 systemctl start "$selected"
-assert_state "$selected" ActiveState inactive
+assert_state "$selected" ActiveState active
+systemctl stop "$selected"
 mount /dev/vdb /media/usb
 chown mandeye:mandeye /media/usb
 systemctl start "$selected"
