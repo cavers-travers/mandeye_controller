@@ -73,6 +73,15 @@ While the controller is in continuous scanning, each frame the camera delivers i
   inserted so the file opens in any viewer. Image quality is then set by the camera.
 - Other formats (CSI cameras): the frame is encoded to JPEG before it is written.
 
+## Photo of a stop scan
+
+Each stop scan gets one photo per camera, because the scanner stands still. It is taken when the
+lidars start recording, after the 5 s wait, whatever `CAMERA INTERVAL` is. It is saved to
+`CAMERA_<n>` inside the stop scan directory, next to the `lidarNNNN.laz` files, under the same kind
+of name. Its timestamp lies within the time of its scan (`timestampUnix` in `imuNNNN.csv`), and the
+photos sorted by name are in the order of the scans. If a photo cannot be saved, another frame is
+tried every 0.5 s until the scan ends.
+
 ## Endpoints
 
 - `/photo` - Returns the current camera image (used for live stream).

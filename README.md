@@ -320,7 +320,7 @@ The recording settings live in one plain text file on the USB drive, `MANDEYE_CO
 | `STOP SCAN TIME [s]` | 10, 20, 30, 50 | 30 | Duration of a stop scan. |
 | `DECIMATION` | 1, 2, 4, 6, 8, 10 | 1 | Every n-th point of continuous scanning is saved; 1 keeps every point. Stop scans always keep every point. There is no other thinning. |
 | `CAMERA INSTALLED` | 0, 1 | 0 | Whether the scanner has a camera. With 1 and no camera found, the warning `NO CAMERA`. With 0 and a camera found, the value is changed to 1 in the file. The summary on the display shows `NOCAM` for 0. |
-| `CAMERA INTERVAL [s]` | 0.2, 0.3, 0.5, 1, 1.5, 2, 5, 10 | 0.5 | Time between photos. It overrides `rateMs` in `camN_config.json`, which the controller sets to match. |
+| `CAMERA INTERVAL [s]` | 0.2, 0.3, 0.5, 1, 1.5, 2, 5, 10 | 0.5 | Time between photos of continuous scanning. A stop scan gets one photo per camera at its start, in `CAMERA_n` of the stop scan directory. The setting overrides `rateMs` in `camN_config.json`, which the controller sets to match. |
 | `LIDAR COUNT` | 1, 2 | 1 | Lidars the scanner should find. When more are found, the value is corrected in the file. |
 
 A line is `NAME [unit]: value`; lines starting with `#` are comments. A decimal comma (`0,5`) is accepted. A missing or not allowed value falls back to its default, with the `SETTINGS ERROR` warning and a line in `LOG.txt`. Settings are read when the drive is mounted and take effect at the next recording. At the start of each continuous recording the file is copied into the recording directory as `MANDEYE_CONFIG_from_lidarNNNN.txt`, NNNN being the first file of that recording.

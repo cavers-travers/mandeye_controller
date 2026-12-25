@@ -24,6 +24,7 @@ constexpr const char* SETTINGS_MENU = "settingsMenu"; // pressing both buttons o
 constexpr const char* CAMERA_INTERVAL_MS = "cameraIntervalMs"; // time between photos
 constexpr const char* MODE_SCANNING = "SCANNING";
 constexpr const char* MODE_STOPPING = "STOPPING";
+constexpr const char* MODE_STOP_SCAN = "STOP_SCAN_IN_PROGRESS"; // the lidars record, after the 5 s wait for the scanner to stand still
 } // namespace keys
 
 //! Returns environment variable value or default

@@ -34,6 +34,8 @@ nlohmann::json loadedUSBConfig;
 std::mutex stateMutex;
 std::string state;
 std::string continousScanTarget;
+std::string stopScanTarget;
+std::atomic<bool> stopScanPhotoPending{false}; // the running stop scan has no photo yet
 int cameraNo = 0;
 std::string prefix = "cam0_";
 std::string configFileName = "/media/usb/cam0_config.json";
@@ -46,6 +48,16 @@ std::string getContinousScanTarget()
 {
 	std::lock_guard<std::mutex> lck(global::stateMutex);
 	return global::continousScanTarget;
+}
+bool isStopScanRunning()
+{
+	std::lock_guard<std::mutex> lck(global::stateMutex);
+	return global::state == mandeye::extras::keys::MODE_STOP_SCAN;
+}
+std::string getStopScanTarget()
+{
+	std::lock_guard<std::mutex> lck(global::stateMutex);
+	return global::stopScanTarget;
 }
 
 //! Call with photoMutex held.
@@ -218,9 +230,26 @@ void clientThread()
 {
 	mandeye::extras::startZeroMQListener([](const nlohmann::json& j) {
 		std::lock_guard<std::mutex> lck(global::stateMutex);
+		if(j.contains(mandeye::extras::keys::STOP_SCAN_DIRECTORY))
+		{
+			global::stopScanTarget = j[mandeye::extras::keys::STOP_SCAN_DIRECTORY].get<std::string>();
+		}
 		if(j.contains(mandeye::extras::keys::MODE))
 		{
+			const std::string previous = global::state;
 			global::state = j[mandeye::extras::keys::MODE].get<std::string>();
+			// The scanner stands still during a stop scan, so one photo shows it all. It is taken as the
+			// scan starts: CAMERA INTERVAL can be as long as the scan itself.
+			const bool stopScan = global::state == mandeye::extras::keys::MODE_STOP_SCAN;
+			if(!stopScan)
+			{
+				global::stopScanPhotoPending = false;
+			}
+			else if(previous != global::state)
+			{
+				global::stopScanPhotoPending = true;
+				global::cam.requestFrameNow();
+			}
 		}
 		if(j.contains(mandeye::extras::keys::CONTINUOUS_SCAN_DIRECTORY))
 		{
@@ -338,7 +367,8 @@ int main(int argc, char** argv)
 			global::photoMetadata = std::move(metaDataDump);
 		}
 
-		if(global::isContinousScanRunning())
+		const bool stopScanPhoto = global::stopScanPhotoPending && global::isStopScanRunning();
+		if(stopScanPhoto || global::isContinousScanRunning())
 		{
 			bool isPreviousFrameSaved = true;
 			if(jpgSaveThread.valid() && jpgSaveThread.wait_for(0ms) != std::future_status::ready)
@@ -346,14 +376,19 @@ int main(int argc, char** argv)
 
 				isPreviousFrameSaved = false;
 				std::cerr << "[WARNING] Previous frame not saved yet - skipping this photo" << std::endl;
+				if(stopScanPhoto)
+					global::cam.requestFrameNow();
 			}
 
 			if(isPreviousFrameSaved)
 			{
-				const std::filesystem::path continuousPath(global::getContinousScanTarget());
-				const std::filesystem::path directory = continuousPath / ("CAMERA_" + std::to_string(global::cameraNo));
+				const std::filesystem::path scanPath(stopScanPhoto ? global::getStopScanTarget() : global::getContinousScanTarget());
+				const std::filesystem::path directory = scanPath / ("CAMERA_" + std::to_string(global::cameraNo));
 				// mkdir -p
-				std::filesystem::create_directories(directory);
+				std::error_code ec; // when this fails, saving the photo below reports it
+				std::filesystem::create_directories(directory, ec);
+				if(stopScanPhoto)
+					global::stopScanPhotoPending = false;
 
 				// Copy this frame and its metadata now, so the file name, image and metadata belong to the same frame.
 				std::vector<uchar> jpegToSave;
@@ -368,39 +403,53 @@ int main(int argc, char** argv)
 				}
 
 				// delegate frame saving to std::future (separate thread).
-				jpgSaveThread = std::async(
-					std::launch::async,
-					[directory, timestamp, buf = std::move(jpegToSave), img = std::move(imgToSave), meta = std::move(metaToSave)]() mutable {
-						try
-						{
-							const auto start = std::chrono::high_resolution_clock::now();
-							const auto filename = directory.string() + "/" + global::prefix + std::to_string(timestamp);
-							const auto filenameJpg = filename + ".jpg";
-							const auto filenameMeta = filename + ".meta.json";
-							// An MJPEG camera's frame is written as it came; other formats are encoded here.
-							if(buf.empty())
-								cv::imencode(".jpg", img, buf);
-							std::ofstream file(filenameJpg, std::ios::binary);
-							file.write(reinterpret_cast<char*>(buf.data()), buf.size());
-							file.close();
-							if(!file)
-								throw std::runtime_error("cannot write " + filenameJpg);
-							const auto end = std::chrono::high_resolution_clock::now();
-							const auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
-							std::cout << "Wrote " << filenameJpg << " size :" << float(buf.size()) / (1024 * 1024) << " MB in " << duration.count()
-									  << "ms" << std::endl;
+				jpgSaveThread = std::async(std::launch::async,
+										   [directory,
+											timestamp,
+											stopScanPhoto,
+											buf = std::move(jpegToSave),
+											img = std::move(imgToSave),
+											meta = std::move(metaToSave)]() mutable {
+											   try
+											   {
+												   const auto start = std::chrono::high_resolution_clock::now();
+												   const auto filename = directory.string() + "/" + global::prefix + std::to_string(timestamp);
+												   const auto filenameJpg = filename + ".jpg";
+												   const auto filenameMeta = filename + ".meta.json";
+												   // An MJPEG camera's frame is written as it came; other formats are encoded here.
+												   if(buf.empty())
+													   cv::imencode(".jpg", img, buf);
+												   std::ofstream file(filenameJpg, std::ios::binary);
+												   file.write(reinterpret_cast<char*>(buf.data()), buf.size());
+												   file.close();
+												   if(!file)
+													   throw std::runtime_error("cannot write " + filenameJpg);
+												   const auto end = std::chrono::high_resolution_clock::now();
+												   const auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
+												   std::cout << "Wrote " << filenameJpg << " size :" << float(buf.size()) / (1024 * 1024) << " MB in "
+															 << duration.count() << "ms" << std::endl;
 
-							// save metadata
-							std::ofstream metadataFile(filenameMeta);
-							metadataFile << meta.dump(4);
-							metadataFile.close();
-							std::cout << "Wrote " << filenameMeta << std::endl;
-						}
-						catch(const std::exception& e)
-						{
-							std::cerr << "Failed to save photo: " << e.what() << std::endl;
-						}
-					});
+												   // save metadata
+												   std::ofstream metadataFile(filenameMeta);
+												   metadataFile << meta.dump(4);
+												   metadataFile.close();
+												   std::cout << "Wrote " << filenameMeta << std::endl;
+											   }
+											   catch(const std::exception& e)
+											   {
+												   std::cerr << "Failed to save photo: " << e.what() << std::endl;
+												   if(stopScanPhoto)
+												   {
+													   // Try again while the scan lasts, but do not fill the log at the frame rate.
+													   std::this_thread::sleep_for(500ms);
+													   if(global::isStopScanRunning())
+													   {
+														   global::stopScanPhotoPending = true;
+														   global::cam.requestFrameNow();
+													   }
+												   }
+											   }
+										   });
 			}
 		}
 	};

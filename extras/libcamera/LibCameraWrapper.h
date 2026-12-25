@@ -49,6 +49,7 @@ private:
 
 	//! Adjust the system clock offset based on monotonic clock to @m_monoOffset
 	void AdjustSystemClock();
+	std::atomic<bool> m_frameNow{false}; //!< pass on the next frame without waiting for m_rateMs
 	std::atomic<uint32_t> m_rateMs{500}; //!< set by the camera thread's config or by the controller
 	std::thread m_captureThread;
 
@@ -67,6 +68,11 @@ public:
 	void setRateMs(uint32_t rateMs)
 	{
 		m_rateMs = rateMs;
+	}
+	//! The callback gets the next complete frame at once, whatever the time between saved frames is.
+	void requestFrameNow()
+	{
+		m_frameNow = true;
 	}
 	libcamera::ControlList& getControlList()
 	{

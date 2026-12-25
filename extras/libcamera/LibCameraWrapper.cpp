@@ -442,7 +442,8 @@ void LibCameraWrapper::requestComplete(Request* request)
 
 	const auto now = std::chrono::steady_clock::now();
 	const auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(now - m_FrameStart);
-	if(duration.count() > m_rateMs.load())
+	const bool frameNow = m_frameNow.exchange(false);
+	if(frameNow || duration.count() > m_rateMs.load())
 	{
 		m_FrameStart = std::chrono::steady_clock::now();
 		nlohmann::json metadataDump;
@@ -476,6 +477,8 @@ void LibCameraWrapper::requestComplete(Request* request)
 				if(jpeg.empty())
 				{
 					std::cerr << "[WARNING] Incomplete MJPEG frame - skipping it" << std::endl;
+					if(frameNow)
+						m_frameNow = true; // the next frame instead
 					continue;
 				}
 				cv::Mat img; // not decoded here; the web preview decodes it when asked
